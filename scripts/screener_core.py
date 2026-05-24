@@ -23,7 +23,7 @@ from typing import Any
 
 import pandas as pd
 
-from config import get_token
+from config import build_pro_api, get_token
 from screener_config import ScreenerConfig
 
 # Lazy import to avoid circular dependency at module level
@@ -170,14 +170,9 @@ class TushareScreener:
         self._stock_data_cache: dict[str, pd.DataFrame] = {}  # per-stock in-memory cache
 
     def _get_pro(self):
-        """Lazy-initialize Tushare pro API."""
+        """Lazy-initialize Tushare pro API (honors TUSHARE_API_MODE)."""
         if self._pro is None:
-            import tushare as ts
-            ts.set_token(self._token)
-            self._pro = ts.pro_api(timeout=30)
-            api_url = os.environ.get("TUSHARE_API_URL", "")
-            if api_url:
-                self._pro._DataApi__http_url = api_url
+            self._pro, _ = build_pro_api(self._token)
         return self._pro
 
     def _safe_call(self, api_name: str, **kwargs) -> pd.DataFrame:
@@ -192,11 +187,8 @@ class TushareScreener:
             except Exception as e:
                 last_err = e
                 if attempt < 3:
-                    import tushare as ts
-                    self._pro = ts.pro_api(timeout=30)
-                    api_url = os.environ.get("TUSHARE_API_URL", "")
-                    if api_url:
-                        self._pro._DataApi__http_url = api_url
+                    self._pro, _ = build_pro_api(self._token)
+                    pro = self._pro
                     time.sleep(1.0 * attempt)
         raise RuntimeError(f"Tushare API '{api_name}' failed after 3 retries: {last_err}")
 

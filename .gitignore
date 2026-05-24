@@ -32,8 +32,15 @@ Thumbs.db
 # Project runtime outputs
 output/*
 !output/.gitkeep
+!output/*/
+output/.collector_cache/
+output/*/_pdf_*.json
+output/*/pdf_sections.json
 scripts/output/
 notebooks/output/
+
+# Local Tushare connectivity test (contains hardcoded token)
+scripts/test_tushare_http.py
 
 # Sensitive
 .env

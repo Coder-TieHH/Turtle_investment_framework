@@ -3,6 +3,8 @@
 All yfinance integration methods for HK/US price and financial data fallback.
 """
 
+from __future__ import annotations
+
 import sys
 import time
 

@@ -30,13 +30,76 @@ def _load_env_file() -> None:
 def get_token() -> str:
     """Get Tushare Pro API token from environment or .env file.
 
-    Returns:
-        str: The Tushare API token.
+    For backward compatibility, this returns whichever token matches the
+    currently active API mode (so existing callers `TushareClient(get_token())`
+    keep working when the user switches to http_proxy in .env).
 
     Raises:
-        RuntimeError: If TUSHARE_TOKEN is not set.
+        RuntimeError: If no token is configured for the active mode.
     """
     _load_env_file()
+    return get_token_for_mode(get_api_mode())
+
+
+def get_api_url() -> Optional[str]:
+    """Return custom Tushare API URL if TUSHARE_API_URL is set.
+
+    When a broker API URL is configured, TushareClient will route all calls
+    through it and auto-upgrade to VIP endpoints for better rate limits.
+    """
+    _load_env_file()
+    return os.environ.get("TUSHARE_API_URL") or None
+
+
+# --- HTTP proxy / unified pro_api factory ---------------------------------
+
+API_MODE_OFFICIAL = "official"
+API_MODE_HTTP_PROXY = "http_proxy"
+API_MODE_BROKER = "broker"
+
+
+def get_http_proxy_url() -> Optional[str]:
+    """Return TUSHARE_HTTP_URL if configured (the self-hosted proxy endpoint)."""
+    _load_env_file()
+    url = os.environ.get("TUSHARE_HTTP_URL") or None
+    if url and not url.endswith("/"):
+        url = url + "/"
+    return url
+
+
+def get_api_mode() -> str:
+    """Resolve the active API mode.
+
+    Explicit `TUSHARE_API_MODE` wins; otherwise auto-detect:
+        TUSHARE_HTTP_URL set → http_proxy
+        TUSHARE_API_URL  set → broker
+        else                 → official
+    """
+    _load_env_file()
+    explicit = (os.environ.get("TUSHARE_API_MODE") or "").strip().lower()
+    if explicit in (API_MODE_OFFICIAL, API_MODE_HTTP_PROXY, API_MODE_BROKER):
+        return explicit
+    if get_http_proxy_url():
+        return API_MODE_HTTP_PROXY
+    if get_api_url():
+        return API_MODE_BROKER
+    return API_MODE_OFFICIAL
+
+
+def get_token_for_mode(mode: str) -> str:
+    """Pick the right token for the given mode, with fallback to TUSHARE_TOKEN."""
+    _load_env_file()
+    if mode == API_MODE_HTTP_PROXY:
+        token = (
+            os.environ.get("TUSHARE_TOKEN_HTTP")
+            or os.environ.get("TUSHARE_TOKEN")
+            or ""
+        )
+        if not token:
+            raise RuntimeError(
+                "http_proxy 模式需要 TUSHARE_TOKEN_HTTP（或 TUSHARE_TOKEN 作为回退）。"
+            )
+        return token
     token = os.environ.get("TUSHARE_TOKEN", "")
     if not token:
         raise RuntimeError(
@@ -48,14 +111,57 @@ def get_token() -> str:
     return token
 
 
-def get_api_url() -> Optional[str]:
-    """Return custom Tushare API URL if TUSHARE_API_URL is set.
+def build_pro_api(token: Optional[str] = None, *, timeout: int = 30):
+    """Initialize a Tushare pro_api client honoring the active API mode.
 
-    When a broker API URL is configured, TushareClient will route all calls
-    through it and auto-upgrade to VIP endpoints for better rate limits.
+    Returns:
+        (pro, info) where info = {
+            "mode": str,
+            "url": str | None,        # custom URL applied (None for official)
+            "vip_mode": bool,         # True only for broker mode (auto-upgrade endpoints)
+            "token": str,             # token actually used
+        }
+
+    Mode behavior:
+        official   — plain ts.pro_api(token), no URL override.
+        http_proxy — set _DataApi__http_url to TUSHARE_HTTP_URL (mandatory; otherwise
+                     the proxy reports "您的token不对"). No VIP upgrade.
+        broker     — set _DataApi__http_url to TUSHARE_API_URL and enable VIP map.
     """
-    _load_env_file()
-    return os.environ.get("TUSHARE_API_URL") or None
+    import tushare as ts
+
+    mode = get_api_mode()
+    effective_token = token or get_token_for_mode(mode)
+
+    ts.set_token(effective_token)
+    pro = ts.pro_api(timeout=timeout)
+
+    url: Optional[str] = None
+    vip_mode = False
+
+    if mode == API_MODE_HTTP_PROXY:
+        url = get_http_proxy_url()
+        if not url:
+            raise RuntimeError(
+                "http_proxy 模式需要在 .env 中设置 TUSHARE_HTTP_URL，"
+                "例如 http://121.40.135.59:8010/"
+            )
+        # 关键：必须覆盖内部 URL，否则代理会报 "您的token不对"
+        pro._DataApi__token = effective_token
+        pro._DataApi__http_url = url
+    elif mode == API_MODE_BROKER:
+        url = get_api_url()
+        if url:
+            pro._DataApi__token = effective_token
+            pro._DataApi__http_url = url
+            vip_mode = True
+
+    return pro, {
+        "mode": mode,
+        "url": url,
+        "vip_mode": vip_mode,
+        "token": effective_token,
+    }
 
 
 def validate_stock_code(code: str) -> str:

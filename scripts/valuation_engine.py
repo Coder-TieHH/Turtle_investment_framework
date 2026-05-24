@@ -8,6 +8,8 @@ Usage:
     python3 scripts/valuation_engine.py --code 600887 --output-dir output/600887_伊利/
 """
 
+from __future__ import annotations
+
 import argparse
 import math
 import os

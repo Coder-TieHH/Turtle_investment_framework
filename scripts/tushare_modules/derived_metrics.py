@@ -3,6 +3,8 @@
 Section 17 derived metrics: financial trends, Factor 2/3/4 computations.
 """
 
+from __future__ import annotations
+
 import pandas as pd
 
 from format_utils import format_number, format_table, format_header

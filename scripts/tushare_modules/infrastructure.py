@@ -3,6 +3,8 @@
 Utility methods: market detection, display formatting, HK pivot, store helpers.
 """
 
+from __future__ import annotations
+
 import pandas as pd
 
 from format_utils import format_number

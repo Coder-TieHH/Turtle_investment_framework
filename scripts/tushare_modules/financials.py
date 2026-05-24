@@ -4,6 +4,8 @@ Financial statement get_* methods: basic info, market data, income, balance shee
 cashflow, dividends, weekly prices, financial indicators. Each with CN/HK/US variants.
 """
 
+from __future__ import annotations
+
 import sys
 
 import pandas as pd

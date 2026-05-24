@@ -28,7 +28,7 @@ try:
 except ImportError:
     _yf_available = False
 
-from config import get_token, get_api_url, validate_stock_code
+from config import build_pro_api, get_token, get_api_url, validate_stock_code
 from format_utils import format_number, format_table, format_header
 
 # Re-export all constants and mixin classes for backward compatibility.
@@ -71,20 +71,20 @@ class TushareClient(
     BASIC_CACHE_TTL = 7 * 86400  # 7 days in seconds
 
     def __init__(self, token: str):
-        ts.set_token(token)
-        self.pro = ts.pro_api(timeout=30)
         self.token = token
         self._store = {}  # {key: pd.DataFrame} for derived metrics computation
         self._yf_available = _yf_available
         self._cache_dir = os.path.join("output", ".collector_cache")
         self._fy_end_month: int = 12  # default: calendar year
         self._currency: str = "CNY"
-        # Broker API support: route calls through custom URL + enable VIP endpoints
-        api_url = get_api_url()
-        self._vip_mode = bool(api_url)
-        if api_url:
-            self.pro._DataApi__token = token
-            self.pro._DataApi__http_url = api_url
+        # Unified factory: handles official / http_proxy / broker modes per .env
+        self.pro, info = build_pro_api(token)
+        self._api_mode = info["mode"]
+        self._api_url = info["url"]
+        self._vip_mode = info["vip_mode"]
+        # `token` is what the caller passed; the factory may have replaced it
+        # with the mode-specific token (e.g. TUSHARE_TOKEN_HTTP).
+        self.token = info["token"]
 
     @rate_limit
     def _safe_call(self, api_name: str, **kwargs) -> pd.DataFrame:
@@ -122,12 +122,8 @@ class TushareClient(
                         "RemoteDisconnected" in str(e)
                     if is_conn_err:
                         print(f"[retry {attempt}/{self.MAX_RETRIES}] {effective_name}: connection error, re-creating API client...", file=sys.stderr)
-                        self.pro = ts.pro_api(timeout=30)
-                        # Re-apply broker hacks after re-creating client
-                        api_url = get_api_url()
-                        if api_url:
-                            self.pro._DataApi__token = self.token
-                            self.pro._DataApi__http_url = api_url
+                        # Rebuild via factory so http_proxy/broker overrides re-apply
+                        self.pro, _info = build_pro_api(self.token)
                     else:
                         print(f"[retry {attempt}/{self.MAX_RETRIES}] {effective_name}: {e}", file=sys.stderr)
                     time.sleep(self.RETRY_DELAY * attempt)
@@ -243,9 +239,12 @@ def main():
         print(f"  Extra fields: {args.extra_fields or 'none'}")
         return
 
-    # Get token
+    # Get token (mode-aware: http_proxy → TUSHARE_TOKEN_HTTP, else TUSHARE_TOKEN)
     token = args.token or get_token()
     client = TushareClient(token)
+    print(f"[INFO] Tushare API mode: {client._api_mode}"
+          + (f" via {client._api_url}" if client._api_url else ""),
+          file=sys.stderr)
 
     if args.refresh_market:
         from pathlib import Path
