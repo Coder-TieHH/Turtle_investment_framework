@@ -59,7 +59,7 @@ OPENAI_API_KEY=你的_openai_key
 # 或：DEEPSEEK_API_KEY=你的_deepseek_key
 ```
 
-模型设置页中的“密钥环境变量”必须与 `.env` 左侧变量名相同；Claude 选择 `Anthropic Claude`，其他兼容服务选择 `OpenAI / DeepSeek / OpenAI-compatible` 并填写其 API 地址。`.env` 已被 Git 忽略，密钥不会提交。
+模型设置页中的“密钥环境变量”必须与 `.env` 左侧变量名相同；Claude 选择 `Anthropic Claude`：官方 API 可不填端点，兼容 Claude API 的代理则填完整的 Messages 端点（例如 `https://one.iflytek.com/api/llm/console/chat`，不加尾部 `/`）。其他兼容服务选择 `OpenAI / DeepSeek / OpenAI-compatible` 并填写其 API 基地址。`.env` 已被 Git 忽略，密钥不会提交。
 
 运行期数据库、上传文件、网页快照、报告与选股缓存默认存放在 `.turtle-agent/`，该目录不会提交 Git。用以下命令明确清理：
 

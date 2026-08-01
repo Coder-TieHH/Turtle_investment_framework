@@ -37,12 +37,21 @@ class OpenAICompatibleProvider(ModelProvider):
 
 
 class AnthropicProvider(ModelProvider):
-    def __init__(self, api_key: str, model: str):
+    """Anthropic Messages API, including gateways compatible with its protocol.
+
+    A configured ``api_base`` is a complete Messages endpoint for a Claude
+    compatible gateway, not a base to which this adapter appends a path.
+    """
+
+    OFFICIAL_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+
+    def __init__(self, api_key: str, model: str, api_base: str | None = None):
         self.api_key, self.model = api_key, model
+        self.api_url = api_base.rstrip("/") if api_base else self.OFFICIAL_MESSAGES_URL
 
     def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
         response = requests.post(
-            "https://api.anthropic.com/v1/messages",
+            self.api_url,
             headers={"x-api-key": self.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
             json={"model": self.model, "max_tokens": 4096, "temperature": 0, "system": system,
                   "messages": [{"role": "user", "content": f"{prompt}\n\nReturn JSON only matching: {json.dumps(schema)}"}]}, timeout=90,
@@ -59,5 +68,5 @@ def build_provider(settings: ProviderSettings, *, verifier: bool = False) -> Mod
     if not model:
         raise RuntimeError("请先设置主分析模型或复核模型")
     if settings.provider == "anthropic":
-        return AnthropicProvider(api_key, model)
+        return AnthropicProvider(api_key, model, settings.api_base)
     return OpenAICompatibleProvider(settings.api_base or "https://api.openai.com/v1", api_key, model)

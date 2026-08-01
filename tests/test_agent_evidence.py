@@ -11,6 +11,8 @@ from app.evidence import is_whitelisted_url, verify_citation
 from app.gates import evaluate_gate
 from app.services import AnalysisService
 from app.turtle import TurtleSnapshot, calculate_turtle
+from app.providers import build_provider
+from app.schemas import ProviderSettings
 
 
 def _service(tmp_path: Path) -> tuple[Database, AnalysisService]:
@@ -48,6 +50,17 @@ def _turtle_snapshot(fact_id: str, moat_claim_id: str | None = None) -> dict:
                            "nontechnical_claim_ids": [moat_claim_id], "competitor_claim_ids": [moat_claim_id],
                            "durability_claim_ids": [moat_claim_id], "disconfirming_claim_ids": [moat_claim_id]}
     return payload
+
+
+def test_claude_compatible_gateway_uses_complete_configured_endpoint(monkeypatch):
+    monkeypatch.setenv("CLAUDE_GATEWAY_KEY", "test-key")
+    provider = build_provider(ProviderSettings(
+        provider="anthropic",
+        api_base="https://one.iflytek.com/api/llm/console/chat/",
+        api_key_env="CLAUDE_GATEWAY_KEY",
+        primary_model="claude-test",
+    ))
+    assert provider.api_url == "https://one.iflytek.com/api/llm/console/chat"
 
 
 def test_official_source_policy_accepts_and_rejects_domains():
