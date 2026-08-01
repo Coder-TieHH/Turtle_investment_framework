@@ -203,6 +203,22 @@ def download_report(run_id: UUID, request: Request):
     return FileResponse(path, media_type="text/markdown", filename=f"turtle-report-{run_id}.md")
 
 
+@app.post("/api/analyses/{run_id}/validation-diagnostics")
+def create_validation_diagnostics(run_id: UUID, request: Request) -> dict:
+    get_run_or_404(db(request), run_id)
+    path = service(request).write_validation_diagnostics(run_id)
+    return {"status": "created", "download_url": f"/api/analyses/{run_id}/validation-diagnostics", "path": str(path)}
+
+
+@app.get("/api/analyses/{run_id}/validation-diagnostics")
+def download_validation_diagnostics(run_id: UUID, request: Request):
+    get_run_or_404(db(request), run_id)
+    path = request.app.state.artifacts.validation_diagnostics_path(run_id)
+    if not path.exists():
+        raise HTTPException(404, "尚未生成证据校验问题清单")
+    return FileResponse(path, media_type="text/markdown", filename=f"validation-diagnostics-{run_id}.md")
+
+
 @app.get("/api/analyses/{run_id}/events")
 async def events(run_id: UUID, request: Request):
     get_run_or_404(db(request), run_id)

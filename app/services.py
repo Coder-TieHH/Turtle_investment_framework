@@ -286,6 +286,78 @@ class AnalysisService:
         result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
         return {"snapshot": stored, "result": result.to_dict()}
 
+    def write_validation_diagnostics(self, run_id: UUID | str) -> Path:
+        """Write a human-readable list of rejected evidence bindings only."""
+        self._require_run(run_id)
+        sources = {item["id"]: item for item in self.db.list_sources(run_id)}
+        invalid_facts = [item for item in self.db.list_facts(run_id) if not item["verified"]]
+        rejected_claims = [item for item in self.db.list_claims(run_id) if item["verification_status"] == "rejected"]
+        lines = [
+            "# 证据校验问题清单",
+            "",
+            "此文件只列出未通过校验的数据；它不是投资结论，也不会修改任何事实、计算或策略信号。",
+            "",
+            f"- 未通过事实：{len(invalid_facts)} 条",
+            f"- 被独立复核拒绝的声明：{len(rejected_claims)} 条",
+            "",
+        ]
+        if invalid_facts:
+            lines.extend(["## 未通过的事实", ""])
+        for index, fact in enumerate(invalid_facts, start=1):
+            evidence = self.db.get_evidence(fact["evidence_id"])
+            source = sources.get(fact["source_id"], {})
+            reason = "关联的证据块不存在"
+            excerpt = "（证据块不存在）"
+            if evidence:
+                result = verify_citation(evidence["text"], fact["quote"], fact["value"])
+                reason = result.reason or "事实未通过校验"
+                excerpt = self._diagnostic_excerpt(evidence["text"], fact["value"])
+            lines.extend([
+                f"### {index}. {fact['name']}",
+                "",
+                f"- **失败原因**：{reason}",
+                f"- **模型提交的值**：`{fact['value']}`",
+                f"- **证据来源**：{source.get('title') or '未命名来源'}；页码：{evidence['page'] if evidence else '—'}；字符范围：{evidence['char_start'] if evidence else '—'}–{evidence['char_end'] if evidence else '—'}",
+                f"- **证据编号**：`{fact['evidence_id']}`",
+                "- **模型引用**：",
+                "```text",
+                fact["quote"],
+                "```",
+                "- **原始证据片段**：",
+                "```text",
+                excerpt,
+                "```",
+                "- **修正建议**：拆成单一原子事实；`value` 只填写原文中连续出现的一个值，不要附加同比、单位、其他指标或推算结果。",
+                "",
+            ])
+        if rejected_claims:
+            lines.extend(["## 被独立复核拒绝的声明", ""])
+        for index, claim in enumerate(rejected_claims, start=1):
+            lines.extend([
+                f"### {index}. {claim['claim_type']}",
+                "",
+                f"- **声明编号**：`{claim['id']}`",
+                f"- **声明内容**：{claim['text']}",
+                f"- **引用证据**：{claim['evidence_ids_json']}",
+                "- **处理建议**：补充能直接支持该表述的证据，或缩小表述范围后重新提交。",
+                "",
+            ])
+        if not invalid_facts and not rejected_claims:
+            lines.extend(["## 无校验问题", "", "当前任务没有未通过的事实或被拒绝的声明。", ""])
+        path = self.artifacts.validation_diagnostics_path(run_id)
+        path.write_text("\n".join(lines), encoding="utf-8")
+        self.db.add_event(run_id, "info", "diagnostics", f"已生成证据校验问题清单：{len(invalid_facts)} 条事实，{len(rejected_claims)} 条声明。")
+        return path
+
+    @staticmethod
+    def _diagnostic_excerpt(text: str, value: str) -> str:
+        """Return a compact local excerpt around the submitted value when possible."""
+        position = text.find(value)
+        if position < 0:
+            return text[:900]
+        start, end = max(0, position - 350), min(len(text), position + len(value) + 550)
+        return text[start:end]
+
     def finalize(self, run_id: UUID | str) -> Path:
         gate = self.refresh_gate(run_id)
         if gate.status != "ready":

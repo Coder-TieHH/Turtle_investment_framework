@@ -137,6 +137,17 @@ def test_unverified_fact_blocks_publication(tmp_path):
     assert any("未验证事实" in reason for reason in gate.reasons)
 
 
+def test_validation_diagnostics_lists_only_failed_data(tmp_path):
+    database, service, run, source, evidence = _evidence_run(tmp_path)
+    service.add_fact(run["id"], {"name": "错误值", "value": "999", "value_type": "number", "source_id": source["id"],
+                                  "evidence_id": evidence["id"], "quote": "营业收入为123.45亿元", "confidence": "high"})
+    path = service.write_validation_diagnostics(run["id"])
+    content = path.read_text(encoding="utf-8")
+    assert "错误值" in content
+    assert "999" in content
+    assert "未通过的事实" in content
+
+
 def test_claim_requires_evidence_then_human_approval_to_finalize(tmp_path):
     database, service, run, source, evidence = _evidence_run(tmp_path)
     fact = service.add_fact(run["id"], {"name": "收入", "value": "123.45", "value_type": "number", "source_id": source["id"],
