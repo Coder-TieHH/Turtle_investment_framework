@@ -176,6 +176,15 @@ def run_model_analysis(run_id: UUID, request: Request, background_tasks: Backgro
     return {"status": "queued", "message": "主模型提取和独立证据复核已排队。"}
 
 
+@app.post("/api/analyses/{run_id}/tushare-facts")
+def import_tushare_facts(run_id: UUID, request: Request) -> dict:
+    get_run_or_404(db(request), run_id)
+    try:
+        return service(request).import_tushare_atomic_facts(run_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.post("/api/analyses/{run_id}/claims/{claim_id}/review", status_code=201)
 def review_claim(run_id: UUID, claim_id: UUID, payload: ReviewCreate, request: Request) -> dict:
     database = db(request)

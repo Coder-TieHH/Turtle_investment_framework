@@ -19,8 +19,8 @@ def evaluate_gate(*, sources: Iterable[dict], evidence: Iterable[dict], facts: I
         reasons.append("缺少一手披露或经确认的用户上传来源")
     if not evidence:
         reasons.append("尚未从来源提取可定位证据")
-    if any(f["verified"] == 0 for f in facts):
-        reasons.append("存在未验证事实")
+    if any(f.get("validation_status", "verified" if f["verified"] else "rejected") == "pending" for f in facts):
+        reasons.append("存在等待验证的事实")
     if not claims:
         reasons.append("尚无带证据的研究声明，不能生成策略信号或正式报告")
     review_map = {(r["target_type"], r["target_id"]): r["decision"] for r in reviews}

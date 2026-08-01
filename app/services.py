@@ -17,6 +17,7 @@ from app.gates import GateEvaluation, evaluate_gate
 from app.providers import build_provider
 from app.schemas import Market, ProviderSettings
 from app.turtle import TurtleSnapshot, calculate_turtle, render_turtle_report
+from app.tushare_import import parse_tushare_markdown
 
 
 def detect_market(code: str) -> Market:
@@ -117,6 +118,42 @@ class AnalysisService:
         self.db.add_event(run_id, "info" if result.ok else "warning", "fact", f"事实 {data['name']}：{'已验证' if result.ok else result.reason}")
         self.refresh_gate(run_id)
         return fact
+
+    def import_tushare_atomic_facts(self, run_id: UUID | str) -> dict[str, int]:
+        """Turn stored Tushare table cells into directly verified atomic facts."""
+        self._require_run(run_id)
+        sources = [item for item in self.db.list_sources(run_id) if item["kind"] == "market_data"]
+        if not sources:
+            raise ValueError("未找到本地 Tushare 市场数据快照")
+        existing = {(fact["source_id"], fact["name"], fact["value"]) for fact in self.db.list_facts(run_id)}
+        created = skipped = 0
+        evidence = self.db.list_evidence(run_id)
+        for source in sources:
+            path = Path(source["storage_path"])
+            if not path.exists():
+                continue
+            source_evidence = [item for item in evidence if item["source_id"] == source["id"]]
+            for cell in parse_tushare_markdown(path.read_text(encoding="utf-8")):
+                name = f"Tushare | {cell.section} | {cell.metric} | {cell.period}"
+                key = (source["id"], name, cell.value)
+                if key in existing:
+                    skipped += 1
+                    continue
+                block = next((item for item in source_evidence if cell.quote in item["text"]), None)
+                if not block:
+                    skipped += 1
+                    continue
+                payload = {"name": name, "value": cell.value, "value_type": "text",
+                           "source_id": source["id"], "evidence_id": block["id"],
+                           "quote": cell.quote, "confidence": "high"}
+                fact = self.db.add_fact(run_id, payload, verified=verify_citation(block["text"], cell.quote, cell.value).ok)
+                if fact["verified"]:
+                    created += 1
+                else:
+                    skipped += 1
+        self.db.add_event(run_id, "info", "tushare", f"Tushare 快照已导入 {created} 条原子事实，跳过 {skipped} 条。")
+        self.refresh_gate(run_id)
+        return {"created": created, "skipped": skipped}
 
     def add_claim(self, run_id: UUID | str, data: dict) -> dict:
         evidence_ids = {item["id"] for item in self.db.list_evidence(run_id)}

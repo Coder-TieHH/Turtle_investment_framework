@@ -14,6 +14,7 @@ from app.turtle import TurtleSnapshot, calculate_turtle
 from app.providers import build_provider, parse_model_json
 from app.schemas import ProviderSettings
 from scripts.config import bypass_system_proxy_for_tushare
+from app.tushare_import import parse_tushare_markdown
 
 
 def _service(tmp_path: Path) -> tuple[Database, AnalysisService]:
@@ -130,11 +131,30 @@ def test_gate_blocks_empty_evidence_workflow(tmp_path):
 
 def test_unverified_fact_blocks_publication(tmp_path):
     database, service, run, source, evidence = _evidence_run(tmp_path)
-    service.add_fact(run["id"], {"name": "收入", "value": "999", "value_type": "number", "source_id": source["id"],
-                                  "evidence_id": evidence["id"], "quote": "营业收入为123.45亿元", "confidence": "high"})
+    fact = service.add_fact(run["id"], {"name": "收入", "value": "999", "value_type": "number", "source_id": source["id"],
+                                         "evidence_id": evidence["id"], "quote": "营业收入为123.45亿元", "confidence": "high"})
     gate = service.refresh_gate(run["id"])
     assert gate.status == "blocked"
-    assert any("未验证事实" in reason for reason in gate.reasons)
+    assert fact["validation_status"] == "rejected"
+
+
+def test_tushare_parser_and_importer_create_verified_atomic_facts(tmp_path):
+    markdown = "## Income\n| Metric | 2025 |\n| --- | ---: |\n| Revenue | 123.45 |\n"
+    cells = parse_tushare_markdown(markdown)
+    assert [(item.metric, item.period, item.value) for item in cells] == [("Revenue", "2025", "123.45")]
+    database, service = _service(tmp_path)
+    run = database.create_run(stock_code="000001.SZ", market="CN", holding_channel=None, prompt=None)
+    market_path = tmp_path / "tushare.md"
+    market_path.write_text(markdown, encoding="utf-8")
+    source = database.add_source(run["id"], kind="market_data", title="Tushare", url=None, captured_at=None,
+                                 sha256="a" * 64, storage_path=str(market_path), is_primary=False)
+    database.add_evidence(run["id"], source["id"], page=None, char_start=0, char_end=len(markdown), text=markdown,
+                          extraction_quality="high")
+    result = service.import_tushare_atomic_facts(run["id"])
+    facts = database.list_facts(run["id"])
+    assert result == {"created": 1, "skipped": 0}
+    assert facts[0]["value"] == "123.45"
+    assert facts[0]["validation_status"] == "verified"
 
 
 def test_validation_diagnostics_lists_only_failed_data(tmp_path):

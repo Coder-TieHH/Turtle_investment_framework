@@ -55,7 +55,8 @@ class Database:
                   id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
                   source_id TEXT NOT NULL REFERENCES sources(id), evidence_id TEXT NOT NULL REFERENCES evidence(id),
                   name TEXT NOT NULL, value TEXT NOT NULL, value_type TEXT NOT NULL, quote TEXT NOT NULL,
-                  confidence TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+                  confidence TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0,
+                  validation_status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS calculations (
                   id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
@@ -92,6 +93,10 @@ class Database:
                 );
                 """
             )
+            fact_columns = {row["name"] for row in conn.execute("PRAGMA table_info(facts)").fetchall()}
+            if "validation_status" not in fact_columns:
+                conn.execute("ALTER TABLE facts ADD COLUMN validation_status TEXT NOT NULL DEFAULT 'pending'")
+                conn.execute("UPDATE facts SET validation_status=CASE WHEN verified=1 THEN 'verified' ELSE 'rejected' END")
 
     @staticmethod
     def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -159,9 +164,12 @@ class Database:
     def add_fact(self, run_id: UUID | str, data: dict[str, Any], verified: bool) -> dict[str, Any]:
         row = {"id": str(uuid4()), "run_id": str(run_id), "source_id": str(data["source_id"]), "evidence_id": str(data["evidence_id"]),
                "name": data["name"], "value": data["value"], "value_type": data["value_type"], "quote": data["quote"],
-               "confidence": data["confidence"], "verified": int(verified), "created_at": utcnow()}
+               "confidence": data["confidence"], "verified": int(verified),
+               "validation_status": "verified" if verified else "rejected", "created_at": utcnow()}
         with self.connection() as conn:
-            conn.execute("""INSERT INTO facts VALUES (:id,:run_id,:source_id,:evidence_id,:name,:value,:value_type,:quote,:confidence,:verified,:created_at)""", row)
+            conn.execute("""INSERT INTO facts
+                         (id,run_id,source_id,evidence_id,name,value,value_type,quote,confidence,verified,validation_status,created_at)
+                         VALUES (:id,:run_id,:source_id,:evidence_id,:name,:value,:value_type,:quote,:confidence,:verified,:validation_status,:created_at)""", row)
         return row
 
     def list_facts(self, run_id: UUID | str) -> list[dict[str, Any]]:
