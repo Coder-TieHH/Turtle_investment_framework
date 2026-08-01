@@ -88,6 +88,11 @@ def _num(value: float | None, digits: int = 2) -> str:
 
 
 def _item_line(item: ResearchItem) -> str:
+    # Confirmed statements are the report body, not an audit log.  Keep the
+    # internal evidence identifiers out of normal reading and surface only
+    # items that still require the user's attention.
+    if item.status == "confirmed":
+        return f"- {item.statement}"
     refs = []
     if item.evidence_ids:
         refs.append("证据 " + ", ".join(value[:8] for value in item.evidence_ids))
@@ -104,7 +109,8 @@ def render_qualitative_report(run: dict, research: ResearchSynthesis) -> str:
         "## 执行摘要", "", research.executive_summary, "",
     ]
     for dimension in research.dimensions:
-        lines.extend([f"## {dimension.key}. {dimension.title}", "", f"**评级：{dimension.rating}** ｜ **状态：{_status(dimension.status)}**", "", dimension.summary, ""])
+        status = "" if dimension.status == "confirmed" else f" ｜ **状态：{_status(dimension.status)}**"
+        lines.extend([f"## {dimension.key}. {dimension.title}", "", f"**评级：{dimension.rating}**{status}", "", dimension.summary, ""])
         if dimension.findings:
             lines.extend(["### 关键发现", ""] + [_item_line(item) for item in dimension.findings] + [""])
         if dimension.risks:
@@ -148,6 +154,8 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
     """Compile the historical 0--7 Turtle report with no model-generated numbers."""
     latest = result.annual_rows[0]
     rec = research.recommendation
+    d2_status = "" if research.by_key()["D2"].status == "confirmed" else f"（{_status(research.by_key()['D2'].status)}）"
+    d4_status = "" if research.by_key()["D4"].status == "confirmed" else f"（{_status(research.by_key()['D4'].status)}）"
     review_status = "待人工确认" if draft else "已锁定"
     lines = [
         f"# {'[待人工确认草稿] ' if draft else ''}{snapshot.company_name}（{run['stock_code']}）— 龟龟投资策略分析报告",
@@ -171,8 +179,8 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
     lines.extend([
         "", f"- 营收 5 年 CAGR：{_num(result.revenue_cagr_pct)}%；归母净利润 5 年 CAGR：{_num(result.profit_cagr_pct)}%；平均 ROE：{_num(result.roe_avg_pct)}%。", "",
         "## 3. 四因子分析", "", "### 因子 1 — 业务质量", "",
-        f"- 护城河评级：{research.by_key()['D2'].rating}（{_status(research.by_key()['D2'].status)}）。",
-        f"- 管理层与治理：{research.by_key()['D4'].rating}（{_status(research.by_key()['D4'].status)}）。", "",
+        f"- 护城河评级：{research.by_key()['D2'].rating}{d2_status}。",
+        f"- 管理层与治理：{research.by_key()['D4'].rating}{d4_status}。", "",
         "### 因子 2 — 盈利能力穿透", "", "| 变量 | 值 |", "| --- | ---: |",
         f"| Owner Earnings | {_num(result.owner_earnings_mm)} 百万{snapshot.currency} |",
         f"| 粗算穿透回报率 R | {_num(result.gross_return_pct)}% |",
@@ -191,7 +199,8 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
         "| 维度 | 评级 | 关键判断 | 状态 |", "| --- | --- | --- | --- |",
     ])
     for dimension in research.dimensions:
-        lines.append(f"| {dimension.key} {dimension.title} | {dimension.rating} | {dimension.summary.replace('|', '／')} | {_status(dimension.status)} |")
+        status = "" if dimension.status == "confirmed" else _status(dimension.status)
+        lines.append(f"| {dimension.key} {dimension.title} | {dimension.rating} | {dimension.summary.replace('|', '／')} | {status} |")
     d2 = research.by_key()["D2"]
     lines.extend(["", "### 企业护城河判断", "", d2.summary, ""] + [_item_line(item) for item in d2.findings + d2.risks] + [""])
     lines.extend([

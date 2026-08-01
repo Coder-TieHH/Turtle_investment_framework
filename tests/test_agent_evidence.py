@@ -16,6 +16,7 @@ from app.research import ModelRecommendation, ResearchSynthesis, fallback_synthe
 from app.schemas import ProviderSettings
 from scripts.config import bypass_system_proxy_for_tushare
 from app.tushare_import import parse_tushare_markdown
+from app.research import ResearchItem, _item_line
 
 
 def _service(tmp_path: Path) -> tuple[Database, AnalysisService]:
@@ -156,6 +157,19 @@ def test_tushare_parser_and_importer_create_verified_atomic_facts(tmp_path):
     assert result == {"created": 1, "skipped": 0}
     assert facts[0]["value"] == "123.45"
     assert facts[0]["validation_status"] == "verified"
+
+
+def test_tushare_parser_reads_year_oriented_derived_tables():
+    markdown = "## Derived\n### Cash\n| 年份 | 真实现金收入 | W 合计 |\n| --- | ---: | ---: |\n| 2025 | 100.00 | 80.00 |\n"
+    cells = parse_tushare_markdown(markdown)
+    assert [(item.metric, item.period, item.value) for item in cells] == [
+        ("真实现金收入", "2025", "100.00"), ("W 合计", "2025", "80.00")
+    ]
+
+
+def test_confirmed_research_item_hides_internal_evidence_identifier():
+    assert _item_line(ResearchItem(statement="已确认结论", evidence_ids=["internal-id"], status="confirmed")) == "- 已确认结论"
+    assert "internal" in _item_line(ResearchItem(statement="需复核", evidence_ids=["internal-id"], status="provisional"))
 
 
 def test_validation_diagnostics_lists_only_failed_data(tmp_path):

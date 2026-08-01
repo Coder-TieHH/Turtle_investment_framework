@@ -38,6 +38,21 @@ def build_snapshot_data(facts: Iterable[dict]) -> dict:
             "depreciation_amortization_mm": value("折旧与摊销 (D&A)", year), "total_equity_mm": value("归母所有者权益", year),
             "gross_margin_pct": maybe("毛利率 (%)", year),
         })
+    # §6 and §17 contain the inputs that turn the cash-flow analysis into the
+    # actual Turtle penetration-return calculation. Earlier agent snapshots
+    # dropped them, leaving M/R/GG empty even though Tushare had supplied them.
+    for annual in annuals:
+        year = str(annual["year"])
+        payout_pct = maybe("股息支付率（%）", year)
+        # §17's payout ratio is aligned to the corresponding fiscal profit.
+        # The announcement table can include a distribution declared in one
+        # year but paid in the next, so it is only a fallback here.
+        dividend_cash = annual["net_profit_mm"] * payout_pct / 100 if payout_pct is not None else None
+        if dividend_cash is None:
+            dividend_cash = maybe("总分红 (百万元)", year)
+        annual["dividend_cash_mm"] = dividend_cash
+        annual["real_cash_revenue_mm"] = maybe("真实现金收入", year)
+        annual["operating_cash_expense_mm"] = maybe("W 合计", year)
     price = value("当前价格", "内容")
     market_cap_mm = value("总市值 (万元)", "内容") / 100
     notes = ["无风险利率接口缺失，本次计算使用 1.75% 的明示假设。"]
@@ -48,5 +63,6 @@ def build_snapshot_data(facts: Iterable[dict]) -> dict:
         "risk_free_rate_pct": 1.75, "cash_mm": value("货币资金", "2025"),
         "short_investments_mm": maybe("交易性金融资产", "2025", 0), "interest_bearing_debt_mm": value("有息负债（百万元）", "2025"),
         "historical_low_price": maybe("10年最低", "值"), "maintenance_capex_coefficient": 1.0,
+        "latest_dividend_per_share": maybe("每股现金分红(税前)", "2025"),
         "annuals": annuals, "supporting_fact_ids": [fact["id"] for fact in verified], "data_quality_notes": notes,
     }
