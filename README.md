@@ -51,6 +51,9 @@ $env:TURTLE_AGENT_PORT = "8011"
 
 ```dotenv
 TUSHARE_TOKEN=你的_tushare_pro_token
+# 使用分配的中转服务时取消下两行的注释：
+# TUSHARE_API_MODE=http_proxy
+# TUSHARE_HTTP_URL=https://ts-2.cwy666.com
 OPENAI_API_KEY=你的_openai_key
 # 或：ANTHROPIC_API_KEY=你的_claude_key
 # 或：DEEPSEEK_API_KEY=你的_deepseek_key

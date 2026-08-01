@@ -23,7 +23,7 @@ from typing import Any
 
 import pandas as pd
 
-from config import build_pro_api, get_token
+from config import build_pro_api, get_token, throttle_tushare_request
 from screener_config import ScreenerConfig
 
 # Lazy import to avoid circular dependency at module level
@@ -181,7 +181,8 @@ class TushareScreener:
         last_err = None
         for attempt in range(1, 4):
             try:
-                time.sleep(0.5)
+                # Keep all client objects in this process under the proxy cap.
+                throttle_tushare_request()
                 api_func = getattr(pro, api_name)
                 return api_func(**kwargs)
             except Exception as e:

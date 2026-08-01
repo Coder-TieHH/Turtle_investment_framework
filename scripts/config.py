@@ -5,7 +5,30 @@ from __future__ import annotations
 import os
 import re
 import glob
+import threading
+import time
 from typing import Optional
+
+
+# Shared by all collector/screener clients in this Python process.  The
+# provider currently allows 120 requests/minute; 0.55 seconds gives a small
+# safety margin (about 109 requests/minute) even when different client objects
+# are used by the same local Agent process.
+_TUSHARE_RATE_LOCK = threading.Lock()
+_tushare_last_request_at = 0.0
+_TUSHARE_MIN_REQUEST_INTERVAL_SECONDS = 0.55
+
+
+def throttle_tushare_request() -> None:
+    """Wait for the process-wide Tushare request budget before one API call."""
+    global _tushare_last_request_at
+    with _TUSHARE_RATE_LOCK:
+        remaining = _TUSHARE_MIN_REQUEST_INTERVAL_SECONDS - (
+            time.monotonic() - _tushare_last_request_at
+        )
+        if remaining > 0:
+            time.sleep(remaining)
+        _tushare_last_request_at = time.monotonic()
 
 
 def _load_env_file() -> None:
@@ -129,6 +152,7 @@ def build_pro_api(token: Optional[str] = None, *, timeout: int = 30):
         broker     — set _DataApi__http_url to TUSHARE_API_URL and enable VIP map.
     """
     import tushare as ts
+    from tushare.pro import client as ts_client
 
     mode = get_api_mode()
     effective_token = token or get_token_for_mode(mode)
@@ -146,7 +170,11 @@ def build_pro_api(token: Optional[str] = None, *, timeout: int = 30):
                 "http_proxy 模式需要在 .env 中设置 TUSHARE_HTTP_URL，"
                 "例如 http://121.40.135.59:8010/"
             )
-        # 关键：必须覆盖内部 URL，否则代理会报 "您的token不对"
+        # The assigned proxy requires the SDK's internal DataApi address to be
+        # changed.  Set both the class and instance attributes: the former
+        # matches the provider's documented example and the latter covers an
+        # already-created ``pro`` client.
+        ts_client.DataApi._DataApi__http_url = url
         pro._DataApi__token = effective_token
         pro._DataApi__http_url = url
     elif mode == API_MODE_BROKER:

@@ -28,7 +28,13 @@ try:
 except ImportError:
     _yf_available = False
 
-from config import build_pro_api, get_token, get_api_url, validate_stock_code
+from config import (
+    build_pro_api,
+    get_api_url,
+    get_token,
+    throttle_tushare_request,
+    validate_stock_code,
+)
 from format_utils import format_number, format_table, format_header
 
 # Re-export all constants and mixin classes for backward compatibility.
@@ -47,10 +53,10 @@ from tushare_modules import (
 
 
 def rate_limit(func):
-    """Decorator to enforce 0.5s delay between Tushare API calls."""
+    """Stay below a 120 requests/minute proxy limit with a safety margin."""
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        time.sleep(0.5)
+        throttle_tushare_request()
         return func(*args, **kwargs)
     return wrapper
 
