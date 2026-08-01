@@ -17,6 +17,7 @@ from app.schemas import ProviderSettings
 from scripts.config import bypass_system_proxy_for_tushare
 from app.tushare_import import parse_tushare_markdown
 from app.research import ResearchItem, _item_line
+from app.official_search import discover_official_urls
 
 
 def _service(tmp_path: Path) -> tuple[Database, AnalysisService]:
@@ -114,6 +115,19 @@ def test_official_source_policy_accepts_and_rejects_domains():
     assert is_whitelisted_url("HK", "https://www.hkexnews.hk/listedco/listconews").ok
     assert is_whitelisted_url("US", "https://www.sec.gov/Archives/edgar/data/1").ok
     assert not is_whitelisted_url("CN", "https://random-finance-blog.example/claim").ok
+
+
+def test_official_discovery_only_returns_the_model_selected_allowlisted_domain():
+    class Response:
+        text = '''<a href="https://static.cninfo.com.cn/finalpage/report.pdf">official</a>
+                  <a href="https://www.szse.cn/other">different allowlisted domain</a>
+                  <a href="https://example.com/fake">untrusted</a>'''
+
+        def raise_for_status(self):
+            return None
+
+    hits = discover_official_urls("000651 分红", "CN", "cninfo.com.cn", get=lambda *args, **kwargs: Response())
+    assert [(item.url, item.title) for item in hits] == [("https://static.cninfo.com.cn/finalpage/report.pdf", "official")]
 
 
 def test_citation_must_contain_quote_and_value():
@@ -265,6 +279,26 @@ def test_model_output_is_independently_verified_before_human_review(tmp_path, mo
     assert service.refresh_gate(run["id"]).status == "review_required"
 
 
+def test_model_planned_official_search_rejects_unapproved_domains(tmp_path, monkeypatch):
+    database, service, run, _, _ = _evidence_run(tmp_path)
+    database.set_setting("model", {"schema_version": "1.0", "provider": "openai_compatible", "api_base": None,
+                                    "api_key_env": "IGNORED_IN_TEST", "primary_model": "primary", "verifier_model": ""})
+
+    class FakeProvider:
+        def generate_json(self, **kwargs):
+            return {"tasks": [
+                {"question": "核实分红公告", "query": "600887 分红公告", "target_domain": "cninfo.com.cn", "source_kind": "regulator"},
+                {"question": "不可信来源", "query": "600887", "target_domain": "example.com", "source_kind": "regulator"},
+            ]}
+
+    calls = []
+    monkeypatch.setattr("app.services.build_provider", lambda settings: FakeProvider())
+    monkeypatch.setattr("app.services.discover_official_urls", lambda query, market, domain: calls.append((query, market, domain)) or [])
+    result = service.run_official_research(run["id"])
+    assert result == {"planned": 2, "discovered": 0, "captured": 0}
+    assert calls == [("600887 分红公告", "CN", "cninfo.com.cn")]
+
+
 def test_complete_report_keeps_d1_d6_and_model_advice_when_strategy_is_not_buildable(tmp_path):
     database, service, run, source, evidence = _evidence_run(tmp_path)
     fact = service.add_fact(run["id"], {"name": "收入", "value": "123.45", "value_type": "number", "source_id": source["id"],
@@ -283,6 +317,8 @@ def test_complete_report_keeps_d1_d6_and_model_advice_when_strategy_is_not_build
     assert "企业护城河判断" in text
     assert "模型研究建议" in text
     assert "avoid" in text
+    assert "关键指标计算过程" in text
+    assert "GG（精算穿透回报）" in text
     database.add_review(run["id"], "research_output", output["id"], "approve", "完整报告已人工确认")
     final = service.finalize(run["id"])
     assert final.exists()

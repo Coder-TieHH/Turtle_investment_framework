@@ -102,6 +102,45 @@ def _item_line(item: ResearchItem) -> str:
     return f"- {item.statement}{suffix}"
 
 
+def _calculation_trace(snapshot: TurtleSnapshot, result: TurtleResult, market: str, holding_channel: str | None) -> list[str]:
+    """Show the inputs and arithmetic behind the strategy's decision metrics.
+
+    This is deliberately rendered from the immutable snapshot and the Python
+    result, never from model prose.  It makes an analyst able to reproduce the
+    important metrics with a calculator while keeping the report readable.
+    """
+    annuals = sorted(snapshot.annuals, key=lambda item: item.year, reverse=True)
+    latest = annuals[0]
+    payout_parts = [f"{item.year}: {_num(item.dividend_cash_mm / item.net_profit_mm * 100)}%"
+                    for item in annuals[:3] if item.dividend_cash_mm is not None and item.net_profit_mm > 0]
+    residual_parts: list[str] = []
+    for item in annuals[:2]:
+        if item.real_cash_revenue_mm is not None and item.operating_cash_expense_mm is not None:
+            residual_parts.append(
+                f"{item.year}: {_num(item.real_cash_revenue_mm)} − {_num(item.operating_cash_expense_mm)} − {_num(item.capex_mm)}"
+                f" − {_num(item.investment_outflow_mm)} − {_num(item.nonrecurring_cash_inflow_mm)} = {_num(next(row['residual_mm'] for row in result.annual_rows if row['year'] == item.year))}"
+            )
+        else:
+            residual_parts.append(
+                f"{item.year}: OCF {_num(item.operating_cash_flow_mm)} − Capex {_num(item.capex_mm)} = {_num(next(row['residual_mm'] for row in result.annual_rows if row['year'] == item.year))}（降级口径）"
+            )
+    tax = result.dividend_tax_pct
+    threshold_base = "max(3.50%, Rf + 2.00%)" if market == "CN" else "max(5.00%, Rf + 3.00%)"
+    lines = [
+        "### 关键指标计算过程", "",
+        f"1. **Owner Earnings** = 归母净利润 + D&A × (1 − 维持性 Capex 系数) = {_num(latest.net_profit_mm)} + {_num(latest.depreciation_amortization_mm)} × (1 − {_num(snapshot.maintenance_capex_coefficient)}) = **{_num(result.owner_earnings_mm)} 百万{snapshot.currency}**。",
+        f"2. **M（支付率锚定）** = 最近三年支付率算术平均：{'；'.join(payout_parts) or '数据不足'} = **{_num(result.payout_anchor_pct)}%**。",
+        "3. **AA（真实可支配现金结余）**：" + "；".join(residual_parts) + f"；近两年平均 = **{_num(result.aa_mm)} 百万{snapshot.currency}**。",
+        f"4. **R（粗算穿透回报）** = (({_num(latest.net_profit_mm)} × {_num(result.payout_anchor_pct)}% × (1 − {tax:.2f}%)) + {_num(result.canceling_buyback_mm)}) ÷ {_num(snapshot.market_cap_mm)} × 100 = **{_num(result.gross_return_pct)}%**。",
+        f"5. **GG（精算穿透回报）** = (({_num(result.aa_mm)} × {_num(result.payout_anchor_pct)}% × (1 − {tax:.2f}%)) + {_num(result.canceling_buyback_mm)}) ÷ {_num(snapshot.market_cap_mm)} × 100 = **{_num(result.penetration_return_pct)}%**。",
+        f"6. **II（策略门槛）** = {threshold_base}；Rf = {_num(snapshot.risk_free_rate_pct)}%，所以 II = **{_num(result.threshold_pct)}%**。",
+        f"7. **KK（安全边际）** = GG − II = {_num(result.penetration_return_pct)}% − {_num(result.threshold_pct)}% = **{_num(result.safety_margin_pct)} pct**。",
+        f"8. **目标买入价** = 当前价 × GG ÷ II = {_num(snapshot.current_price)} × {_num(result.penetration_return_pct)}% ÷ {_num(result.threshold_pct)}% = **{_num(result.target_buy_price)} {snapshot.currency}/股**。",
+        "",
+    ]
+    return lines
+
+
 def render_qualitative_report(run: dict, research: ResearchSynthesis) -> str:
     lines = [
         f"# {run['stock_code']} — 商业模式与护城河定性分析",
@@ -188,6 +227,9 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
         "### 因子 3 — 现金结余质量", "",
         f"- AA（{result.aa_basis}）：{_num(result.aa_mm)} 百万{snapshot.currency}。",
         f"- 精算穿透回报率 GG：{_num(result.penetration_return_pct)}%；外推可信度：{result.credibility}。", "",
+    ])
+    lines.extend(_calculation_trace(snapshot, result, run["market"], run.get("holding_channel")))
+    lines.extend([
         "### 因子 4 — 估值与安全边际", "", "| 方法 | 每股价值/基准价 |", "| --- | ---: |",
     ])
     for row in result.valuation_rows:

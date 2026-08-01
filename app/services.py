@@ -8,16 +8,19 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError
+import requests
 
 from app.database import Database
 from app.documents import ArtifactStore, create_ocr_derivative, extract_pdf_evidence, extract_web_evidence
 from app.evidence import is_whitelisted_url, verify_citation
 from app.gates import GateEvaluation, evaluate_gate
 from app.providers import build_provider
+from app.official_search import discover_official_urls
 from app.research import (RESEARCH_SCHEMA_VERSION, ResearchItem, ResearchSynthesis,
                           fallback_synthesis, render_complete_turtle_report,
                           render_incomplete_turtle_report, render_qualitative_report)
@@ -68,6 +71,19 @@ class _VerificationItem(BaseModel):
 
 class _VerificationResult(BaseModel):
     items: list[_VerificationItem] = Field(default_factory=list)
+
+
+class _OfficialSearchTask(BaseModel):
+    """A model-proposed lookup, constrained to one product-approved domain."""
+
+    question: str = Field(min_length=4, max_length=180)
+    query: str = Field(min_length=3, max_length=260)
+    target_domain: str = Field(min_length=3, max_length=120)
+    source_kind: str = Field(default="regulator", pattern="^(filing|regulator|company_ir|official_statistics)$")
+
+
+class _OfficialSearchPlan(BaseModel):
+    tasks: list[_OfficialSearchTask] = Field(default_factory=list, max_length=4)
 
 
 class AnalysisService:
@@ -246,6 +262,95 @@ class AnalysisService:
         self.db.add_event(run_id, "info", "model", "模型阶段结束；仅通过复核的声明可供人工确认。")
         self.refresh_gate(run_id)
 
+    def _unresolved_research_needs(self, run_id: UUID | str) -> list[str]:
+        """Create a bounded, auditable brief for official-source discovery."""
+        run = self._require_run(run_id)
+        needs = [
+            "行业竞争格局、市场规模与官方行业风险数据",
+            "年报 MD&A 中的经营变化、风险因素与管理层解释",
+            "利润分配或分红公告中对支付率变化的官方解释",
+            "回购公告或年报中回购股份的用途、注销或员工持股安排",
+        ]
+        stored = self.db.latest_turtle_snapshot(run_id)
+        if stored:
+            snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
+            result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
+            needs.extend(result.warnings)
+            needs.extend(snapshot.data_quality_notes)
+        # Stable order makes the plan and its audit trail reproducible.
+        return list(dict.fromkeys(item for item in needs if item))[:10]
+
+    def run_official_research(self, run_id: UUID | str) -> dict[str, int]:
+        """Let the model request missing information through a controlled search loop.
+
+        Search-result pages are not used as evidence.  The model only proposes
+        questions and a known official domain; this method fetches the resulting
+        official document, snapshots it locally, then the normal fact/claim
+        verification path decides what can be relied upon.
+        """
+        run = self._require_run(run_id)
+        raw_settings = self.db.get_setting("model")
+        if not raw_settings:
+            self.db.add_event(run_id, "warning", "research-search", "未配置模型，跳过存疑项的官方资料检索。")
+            return {"planned": 0, "discovered": 0, "captured": 0}
+        needs = self._unresolved_research_needs(run_id)
+        if not needs:
+            return {"planned": 0, "discovered": 0, "captured": 0}
+        settings = ProviderSettings.model_validate(raw_settings)
+        allowed_domains = {"CN": ("cninfo.com.cn", "stats.gov.cn", "csrc.gov.cn"),
+                           "HK": ("hkexnews.hk", "hkex.com.hk", "censtatd.gov.hk"),
+                           "US": ("sec.gov", "bea.gov", "bls.gov")}[run["market"]]
+        system = (
+            "你是投资研究的资料检索规划器。只为待确认问题提出最多4个检索任务，不得回答投资结论。"
+            "每项必须选用 allowed_domains 中的一个一手披露或官方统计域名；不得使用新闻、博客、券商或搜索站。"
+            "query 只包含公司代码、公司名称、文档类型和要核实的事实，不包含 URL。只返回 JSON。"
+        )
+        prompt = (
+            f"标的：{run['stock_code']}，市场：{run['market']}。\n"
+            f"允许域名：{', '.join(allowed_domains)}。\n"
+            "待确认事项：\n- " + "\n- ".join(needs)
+        )
+        try:
+            plan = _OfficialSearchPlan.model_validate(build_provider(settings).generate_json(
+                system=system, prompt=prompt, schema=_OfficialSearchPlan.model_json_schema()))
+        except Exception as exc:
+            self.db.add_event(run_id, "warning", "research-search", f"模型未能生成官方资料检索计划：{exc}")
+            return {"planned": 0, "discovered": 0, "captured": 0}
+        existing_urls = {item["url"] for item in self.db.list_sources(run_id) if item.get("url")}
+        discovered = captured = 0
+        for task in plan.tasks:
+            if task.target_domain not in allowed_domains:
+                self.db.add_event(run_id, "warning", "research-search", f"丢弃非白名单检索域名：{task.target_domain}")
+                continue
+            try:
+                hits = discover_official_urls(task.query, run["market"], task.target_domain)
+            except requests.RequestException as exc:
+                self.db.add_event(run_id, "warning", "research-search", f"官方资料检索失败（{task.question}）：{exc}")
+                continue
+            discovered += len(hits)
+            for hit in hits:
+                if hit.url in existing_urls:
+                    continue
+                try:
+                    response = requests.get(hit.url, timeout=30, allow_redirects=False,
+                                            headers={"User-Agent": "Turtle-Investment-Agent/0.2 research snapshot"})
+                    response.raise_for_status()
+                    if len(response.content) > 10 * 1024 * 1024:
+                        raise ValueError("网页快照超过 10 MB 上限")
+                    if "pdf" in response.headers.get("content-type", "").lower() or hit.url.lower().split("?", 1)[0].endswith(".pdf"):
+                        self.add_downloaded_pdf(run_id, url=hit.url, title=f"模型补充：{task.question}", content=response.content)
+                    else:
+                        self.add_web_source(run_id, kind=task.source_kind, url=hit.url,
+                                            title=f"模型补充：{task.question}｜{hit.title}",
+                                            captured_at=datetime.now().astimezone().isoformat(), content=response.content)
+                    existing_urls.add(hit.url)
+                    captured += 1
+                except (requests.RequestException, ValueError) as exc:
+                    self.db.add_event(run_id, "warning", "research-search", f"官方资料快照失败（{hit.url}）：{exc}")
+        self.db.add_event(run_id, "info", "research-search",
+                          f"存疑项官方资料检索完成：计划 {len(plan.tasks)} 项，发现 {discovered} 条，保存 {captured} 份快照。")
+        return {"planned": len(plan.tasks), "discovered": discovered, "captured": captured}
+
     def collect_tushare_data(self, run_id: UUID | str) -> dict:
         """Run the existing collector into this run's immutable artifact store."""
         run = self._require_run(run_id)
@@ -363,6 +468,9 @@ class AnalysisService:
                 self.build_tushare_snapshot(run_id)
             except Exception as exc:
                 self.db.add_event(run_id, "warning", "turtle", f"尚不能建立完整数值快照：{exc}")
+        # Missing data can now trigger a model-planned, code-controlled lookup
+        # of official sources before extraction and the D1--D6 research pass.
+        self.run_official_research(run_id)
         if self.db.list_evidence(run_id) and self.db.get_setting("model"):
             self.run_model_analysis(run_id)
         self.run_qualitative_research(run_id)

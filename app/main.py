@@ -230,6 +230,14 @@ def run_full_research(run_id: UUID, request: Request, background_tasks: Backgrou
     return {"status": "queued", "message": "完整龟龟研究已排队：数据、六维研究、计算与报告草稿。"}
 
 
+@app.post("/api/analyses/{run_id}/research/official-sources", status_code=202)
+def research_official_sources(run_id: UUID, request: Request, background_tasks: BackgroundTasks) -> dict:
+    """Use the configured model to plan a bounded search for unresolved items."""
+    get_run_or_404(db(request), run_id)
+    background_tasks.add_task(service(request).run_official_research, run_id)
+    return {"status": "queued", "message": "模型将仅检索白名单中的官方资料，并保存本地快照供后续复核。"}
+
+
 @app.get("/api/analyses/{run_id}/qualitative-report")
 def download_qualitative_report(run_id: UUID, request: Request):
     get_run_or_404(db(request), run_id)
