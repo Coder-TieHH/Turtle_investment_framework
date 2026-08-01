@@ -9,6 +9,7 @@ from app.documents import ArtifactStore
 from app.evidence import is_whitelisted_url, verify_citation
 from app.gates import evaluate_gate
 from app.services import AnalysisService
+from app.turtle import TurtleSnapshot, calculate_turtle
 
 
 def _service(tmp_path: Path) -> tuple[Database, AnalysisService]:
@@ -25,6 +26,22 @@ def _evidence_run(tmp_path: Path):
     evidence = database.add_evidence(run["id"], source["id"], page=10, char_start=0, char_end=30,
                                     text="营业收入为123.45亿元，归母净利润为20亿元。", extraction_quality="high")
     return database, service, run, source, evidence
+
+
+def _turtle_snapshot(fact_id: str) -> dict:
+    return {
+        "company_name": "Test Company", "currency": "CNY", "market_cap_mm": 1000, "current_price": 10,
+        "total_shares_mm": 100, "risk_free_rate_pct": 1.8, "cash_mm": 300, "interest_bearing_debt_mm": 100,
+        "maintenance_capex_coefficient": 1.0, "supporting_fact_ids": [fact_id],
+        "annuals": [
+            {"year": 2025, "revenue_mm": 800, "net_profit_mm": 100, "operating_cash_flow_mm": 150, "capex_mm": 30,
+             "depreciation_amortization_mm": 20, "total_equity_mm": 500, "gross_margin_pct": 30, "dividend_cash_mm": 50},
+            {"year": 2024, "revenue_mm": 760, "net_profit_mm": 90, "operating_cash_flow_mm": 130, "capex_mm": 30,
+             "depreciation_amortization_mm": 18, "total_equity_mm": 470, "gross_margin_pct": 29, "dividend_cash_mm": 45},
+            {"year": 2023, "revenue_mm": 700, "net_profit_mm": 80, "operating_cash_flow_mm": 120, "capex_mm": 25,
+             "depreciation_amortization_mm": 15, "total_equity_mm": 440, "gross_margin_pct": 28, "dividend_cash_mm": 40},
+        ],
+    }
 
 
 def test_official_source_policy_accepts_and_rejects_domains():
@@ -66,10 +83,23 @@ def test_claim_requires_evidence_then_human_approval_to_finalize(tmp_path):
                                            "fact_ids": [fact["id"]], "evidence_ids": [evidence["id"]], "calculation_ids": []})
     assert service.refresh_gate(run["id"]).status == "review_required"
     database.add_review(run["id"], "claim", claim["id"], "approve", "证据与表述一致。")
+    snapshot = service.save_turtle_snapshot(run["id"], _turtle_snapshot(fact["id"]))
+    assert snapshot["result"]["rule_version"] == "2.0.0"
     assert service.refresh_gate(run["id"]).status == "ready"
     report = service.finalize(run["id"])
     assert report.exists()
+    assert "GG" in report.read_text(encoding="utf-8")
     assert "非自动交易指令" in report.read_text(encoding="utf-8")
+
+
+def test_turtle_calculation_is_deterministic_and_uses_market_tax_rules():
+    snapshot = TurtleSnapshot.model_validate(_turtle_snapshot("00000000-0000-0000-0000-000000000001"))
+    result = calculate_turtle(snapshot, "CN", None)
+    assert result.dividend_tax_pct == 0
+    assert result.threshold_pct == 3.8
+    assert result.payout_anchor_pct == 50
+    assert result.penetration_return_pct is not None
+    assert result.position_advice != "数据不足：禁止给出仓位"
 
 
 def test_model_output_is_independently_verified_before_human_review(tmp_path, monkeypatch):

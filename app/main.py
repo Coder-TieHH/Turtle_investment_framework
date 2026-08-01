@@ -25,6 +25,7 @@ from app.schemas import (AnalysisCreate, CalculationCreate, ClaimCreate, FactCre
                          ProviderSettings, ReviewCreate, ScreeningCreate, SourceCreate)
 from app.screening import run_screening
 from app.services import AnalysisService, detect_market
+from app.turtle import TurtleSnapshot
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -90,7 +91,8 @@ def analysis_detail(run_id: UUID, request: Request) -> dict:
     run = get_run_or_404(database, run_id)
     return {"run": run, "sources": database.list_sources(run_id), "evidence": database.list_evidence(run_id),
             "facts": database.list_facts(run_id), "calculations": database.list_calculations(run_id),
-            "claims": database.list_claims(run_id), "reviews": database.list_reviews(run_id)}
+            "claims": database.list_claims(run_id), "reviews": database.list_reviews(run_id),
+            "turtle_snapshot": database.latest_turtle_snapshot(run_id)}
 
 
 @app.post("/api/analyses/{run_id}/sources/upload", status_code=201)
@@ -147,6 +149,24 @@ def create_calculation(run_id: UUID, payload: CalculationCreate, request: Reques
 def create_claim(run_id: UUID, payload: ClaimCreate, request: Request) -> dict:
     get_run_or_404(db(request), run_id)
     return service(request).add_claim(run_id, payload.model_dump())
+
+
+@app.put("/api/analyses/{run_id}/turtle-snapshot", status_code=201)
+def save_turtle_snapshot(run_id: UUID, payload: TurtleSnapshot, request: Request) -> dict:
+    get_run_or_404(db(request), run_id)
+    try:
+        return service(request).save_turtle_snapshot(run_id, payload.model_dump(mode="json"))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/analyses/{run_id}/turtle-preview")
+def turtle_preview(run_id: UUID, request: Request) -> dict:
+    get_run_or_404(db(request), run_id)
+    try:
+        return service(request).turtle_preview(run_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/api/analyses/{run_id}/analyze", status_code=202)

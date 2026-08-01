@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 from uuid import UUID
@@ -14,6 +16,7 @@ from app.evidence import is_whitelisted_url, verify_citation
 from app.gates import GateEvaluation, evaluate_gate
 from app.providers import build_provider
 from app.schemas import Market, ProviderSettings
+from app.turtle import TurtleSnapshot, calculate_turtle, render_turtle_report
 
 
 def detect_market(code: str) -> Market:
@@ -235,28 +238,53 @@ class AnalysisService:
 
     def refresh_gate(self, run_id: UUID | str) -> GateEvaluation:
         gate = evaluate_gate(sources=self.db.list_sources(run_id), evidence=self.db.list_evidence(run_id), facts=self.db.list_facts(run_id), claims=self.db.list_claims(run_id), reviews=self.db.list_reviews(run_id))
+        if gate.status == "ready" and not self.db.latest_turtle_snapshot(run_id):
+            gate = GateEvaluation("blocked", ["缺少已验证的龟龟计算快照，禁止生成策略信号或正式报告"])
         run = self._require_run(run_id)
         status = "blocked" if gate.status == "blocked" else ("ready_for_review" if gate.status == "review_required" else run["status"])
         self.db.update_run(run_id, gate_status=gate.status, status=status)
         self.db.add_event(run_id, "info", "gate", f"发布门禁：{gate.status}" + (f"；{'；'.join(gate.reasons)}" if gate.reasons else ""))
         return gate
 
+    def save_turtle_snapshot(self, run_id: UUID | str, payload: dict) -> dict:
+        """Persist a versioned, fact-backed calculation snapshot for Turtle v2."""
+        self._require_run(run_id)
+        snapshot = TurtleSnapshot.model_validate(payload)
+        verified_fact_ids = {fact["id"] for fact in self.db.list_facts(run_id) if fact["verified"]}
+        missing = set(snapshot.supporting_fact_ids) - verified_fact_ids
+        if missing:
+            raise ValueError("龟龟快照只能引用当前任务内已验证的事实：" + ", ".join(sorted(missing)))
+        canonical = snapshot.model_dump(mode="json")
+        digest = hashlib.sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+        stored = self.db.add_turtle_snapshot(run_id, canonical, snapshot.supporting_fact_ids, digest)
+        result = calculate_turtle(snapshot, self._require_run(run_id)["market"], self._require_run(run_id)["holding_channel"])
+        self.db.add_event(run_id, "info", "turtle", f"龟龟快照 v{stored['version']} 已验证并计算（规则 v{result.rule_version}）。")
+        return {**stored, "result": result.to_dict()}
+
+    def turtle_preview(self, run_id: UUID | str) -> dict:
+        run = self._require_run(run_id)
+        stored = self.db.latest_turtle_snapshot(run_id)
+        if not stored:
+            raise ValueError("尚未提交龟龟计算快照")
+        snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
+        result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
+        return {"snapshot": stored, "result": result.to_dict()}
+
     def finalize(self, run_id: UUID | str) -> Path:
         gate = self.refresh_gate(run_id)
         if gate.status != "ready":
             raise PermissionError("正式报告已被证据门禁阻断：" + "；".join(gate.reasons))
         run = self._require_run(run_id)
+        stored = self.db.latest_turtle_snapshot(run_id)
+        if not stored:
+            raise PermissionError("正式报告已被阻断：缺少已验证的龟龟计算快照。")
+        snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
+        result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
         claims = self.db.list_claims(run_id)
         reviews = self.db.list_reviews(run_id)
-        waived = [r for r in reviews if r["decision"] == "waive"]
-        report = [f"# 龟龟投资策略研究报告：{run['stock_code']}", "", "> 研究结论，非自动交易指令。任何投资操作须由用户自行确认。", "",
-                  "## 数据与证据", f"- 市场：{run['market']}", f"- 来源数：{len(self.db.list_sources(run_id))}", f"- 证据块数：{len(self.db.list_evidence(run_id))}", "",
-                  "## 已审核研究结论"]
-        for claim in claims:
-            report.append(f"- {claim['text']}（证据：{', '.join(__import__('json').loads(claim['evidence_ids_json'])) or '计算/事实引用'}）")
-        report.extend(["", "## 人工审核与豁免"] + ([f"- {r['target_type']} {r['target_id']}：{r['reason']}" for r in waived] or ["- 无"]))
+        report = render_turtle_report(run, snapshot, result, claims, reviews)
         path = self.artifacts.report_path(run_id)
-        path.write_text("\n".join(report) + "\n", encoding="utf-8")
+        path.write_text(report + "\n", encoding="utf-8")
         self.db.update_run(run_id, status="finalized", gate_status="ready")
         self.db.add_event(run_id, "info", "finalize", "正式报告已生成并锁定。")
         return path

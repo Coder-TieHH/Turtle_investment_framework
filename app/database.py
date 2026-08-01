@@ -84,6 +84,12 @@ class Database:
                   id TEXT PRIMARY KEY, status TEXT NOT NULL, config_json TEXT NOT NULL,
                   result_json TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS turtle_snapshots (
+                  id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
+                  version INTEGER NOT NULL, schema_version TEXT NOT NULL, data_json TEXT NOT NULL,
+                  fact_ids_json TEXT NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
+                  UNIQUE(run_id, version)
+                );
                 """
             )
 
@@ -172,6 +178,22 @@ class Database:
     def list_calculations(self, run_id: UUID | str) -> list[dict[str, Any]]:
         with self.connection() as conn:
             return [dict(r) for r in conn.execute("SELECT * FROM calculations WHERE run_id=? ORDER BY created_at", (str(run_id),)).fetchall()]
+
+    def add_turtle_snapshot(self, run_id: UUID | str, data: dict[str, Any], fact_ids: list[str], sha256: str) -> dict[str, Any]:
+        with self.connection() as conn:
+            current = conn.execute("SELECT COALESCE(MAX(version), 0) AS version FROM turtle_snapshots WHERE run_id=?", (str(run_id),)).fetchone()
+            row = {"id": str(uuid4()), "run_id": str(run_id), "version": int(current["version"]) + 1,
+                   "schema_version": data["schema_version"], "data_json": json.dumps(data, ensure_ascii=False, sort_keys=True),
+                   "fact_ids_json": json.dumps(fact_ids), "sha256": sha256, "created_at": utcnow()}
+            conn.execute("""INSERT INTO turtle_snapshots
+                         (id,run_id,version,schema_version,data_json,fact_ids_json,sha256,created_at)
+                         VALUES (:id,:run_id,:version,:schema_version,:data_json,:fact_ids_json,:sha256,:created_at)""", row)
+        return row
+
+    def latest_turtle_snapshot(self, run_id: UUID | str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM turtle_snapshots WHERE run_id=? ORDER BY version DESC LIMIT 1", (str(run_id),)).fetchone()
+        return dict(row) if row else None
 
     def add_claim(self, run_id: UUID | str, data: dict[str, Any], verification_status: str) -> dict[str, Any]:
         row = {"id": str(uuid4()), "run_id": str(run_id), "text": data["text"], "claim_type": data["claim_type"], "confidence": data["confidence"],

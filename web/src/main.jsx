@@ -62,6 +62,22 @@ function ClaimList({ claims, reviews, runId, refresh }) {
   return <section><h3>研究声明与人工确认</h3>{claims.length === 0 ? <Empty text="模型或人工尚未提交带证据的研究声明。无声明时无法生成策略信号。"/> : claims.map(claim => <article className="claim" key={claim.id}><header><b>{claim.claim_type}</b><span>{claim.confidence} 置信度</span><span className={claim.verification_status}>{claim.verification_status}</span></header><p>{claim.text}</p><footer>证据 {JSON.parse(claim.evidence_ids_json).map(id => id.slice(0, 8)).join(', ') || '—'} · {byTarget[claim.id] ? `人工：${byTarget[claim.id].decision}` : '尚未人工确认'}</footer>{!byTarget[claim.id] && claim.verification_status === 'verified' && <div className="actions"><button onClick={() => review(claim.id, 'approve')}>确认</button><button className="subtle" onClick={() => review(claim.id, 'reject')}>拒绝</button><button className="subtle" onClick={() => review(claim.id, 'waive')}>豁免</button></div>}</article>)}</section>
 }
 
+function TurtleSnapshotPanel({ runId, snapshot, refresh }) {
+  const [value, setValue] = useState(snapshot?.data_json || '')
+  const [preview, setPreview] = useState(null)
+  const [error, setError] = useState('')
+  useEffect(() => { setValue(snapshot?.data_json || '') }, [snapshot?.id])
+  const save = async event => {
+    event.preventDefault(); setError('')
+    try {
+      const saved = await api(`/analyses/${runId}/turtle-snapshot`, { method: 'PUT', body: value })
+      setPreview(saved.result); await refresh()
+    } catch (err) { setError(err.message) }
+  }
+  const loadPreview = async () => { try { setPreview((await api(`/analyses/${runId}/turtle-preview`)).result); setError('') } catch (err) { setError(err.message) } }
+  return <section className="turtle-snapshot"><h3>龟龟计算快照</h3><p>粘贴由已验证事实整理出的版本化 JSON。系统会校验所列 supporting_fact_ids，并仅由 Python 计算 AA、GG、门槛、估值与仓位。</p><form onSubmit={save}><textarea required value={value} onChange={e => setValue(e.target.value)} placeholder={'{"company_name":"...","currency":"CNY","market_cap_mm":0,"current_price":0,"total_shares_mm":0,"risk_free_rate_pct":0,"annuals":[...],"supporting_fact_ids":["..."]}'} /><div className="actions"><button>校验并保存快照</button>{snapshot && <button type="button" className="subtle" onClick={loadPreview}>查看当前计算结果</button>}</div></form>{error && <p className="error">{error}</p>}{preview && <div className="notice"><b>规则 v{preview.rule_version}</b>：GG {preview.penetration_return_pct?.toFixed(2) ?? '数据不足'}% ／ 门槛 {preview.threshold_pct.toFixed(2)}% ／ 安全边际 {preview.safety_margin_pct?.toFixed(2) ?? '数据不足'} pct ／ <b>{preview.position_advice}</b></div>}</section>
+}
+
 function Empty({ text }) { return <p className="empty">{text}</p> }
 
 function ModelSettings() {
@@ -80,7 +96,7 @@ function AnalysisView({ runId, onBack }) {
   const finalize = async () => { try { const output = await api(`/analyses/${runId}/finalize`, { method: 'POST' }); window.open(output.report_url, '_blank'); refresh() } catch (err) { setError(err.message) } }
   const analyze = async () => { try { await api(`/analyses/${runId}/analyze`, { method: 'POST' }); setError('') } catch (err) { setError(err.message) } }
   if (!detail) return <main className="loading">正在加载任务…</main>
-  const { run, sources, evidence, facts, calculations, claims, reviews } = detail
+  const { run, sources, evidence, facts, calculations, claims, reviews, turtle_snapshot } = detail
   return <main><button className="back" onClick={onBack}>← 所有任务</button><header className="analysis-header"><div><p className="eyebrow">龟龟投资 Agent · {run.market}</p><h1>{run.stock_code}</h1><p>{run.prompt || '未提供额外任务说明'}</p></div><Gate run={run}/></header>
     {error && <p className="error">{error}</p>}
     <div className="notice"><b>正式结论门禁：</b>{run.gate_status === 'ready' ? '所有证据与人工审核已满足，可生成正式研究报告。' : '缺少证据、复核或人工确认时，系统不会给出策略信号或仓位建议。'}</div>
@@ -89,6 +105,7 @@ function AnalysisView({ runId, onBack }) {
     <section className="agent-action"><div><h3>受约束 Agent 分析</h3><p>模型仅接收页级证据，返回 Schema 约束的事实与声明；第二个模型将独立复核每条声明。</p></div><button disabled={!evidence.length} onClick={analyze}>开始提取与复核</button></section>
     <div className="grid two"><section><h3>已验证事实 <small>{facts.filter(f => f.verified).length}/{facts.length}</small></h3>{facts.length ? facts.map(f => <div className="fact" key={f.id}><b>{f.name}</b><span>{f.value}</span><em>{f.verified ? '已验证' : '未验证'}</em></div>) : <Empty text="事实提取将只接受可回链证据的内容。"/>}</section><section><h3>确定性计算 <small>{calculations.length}</small></h3>{calculations.length ? calculations.map(c => <div className="fact" key={c.id}><b>{c.name}</b><span>{c.result} {c.unit}</span><code>{c.formula}</code></div>) : <Empty text="估值、阈值和仓位仅由 Python 计算服务写入。"/>}</section></div>
     <ClaimList claims={claims} reviews={reviews} runId={runId} refresh={refresh}/>
+    <TurtleSnapshotPanel runId={runId} snapshot={turtle_snapshot} refresh={refresh}/>
     <section><h3>任务事件</h3><div className="events">{events.length ? events.map(e => <p key={e.id}><time>{new Date(e.created_at).toLocaleTimeString()}</time><b>{e.phase}</b>{e.message}</p>) : <Empty text="等待实时事件…"/>}</div></section>
     <footer className="finalize"><button disabled={run.gate_status !== 'ready'} onClick={finalize}>生成并锁定正式研究报告</button><span>报告不会连接券商或执行任何交易。</span></footer>
   </main>
