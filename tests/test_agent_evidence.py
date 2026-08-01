@@ -12,6 +12,7 @@ from app.gates import evaluate_gate
 from app.services import AnalysisService
 from app.turtle import TurtleSnapshot, calculate_turtle
 from app.providers import build_provider, parse_model_json
+from app.research import ModelRecommendation, ResearchSynthesis, fallback_synthesis
 from app.schemas import ProviderSettings
 from scripts.config import bypass_system_proxy_for_tushare
 from app.tushare_import import parse_tushare_markdown
@@ -248,3 +249,27 @@ def test_model_output_is_independently_verified_before_human_review(tmp_path, mo
     assert facts[0]["verified"] == 1
     assert claims[0]["verification_status"] == "verified"
     assert service.refresh_gate(run["id"]).status == "review_required"
+
+
+def test_complete_report_keeps_d1_d6_and_model_advice_when_strategy_is_not_buildable(tmp_path):
+    database, service, run, source, evidence = _evidence_run(tmp_path)
+    fact = service.add_fact(run["id"], {"name": "收入", "value": "123.45", "value_type": "number", "source_id": source["id"],
+                                         "evidence_id": evidence["id"], "quote": "营业收入为123.45亿元", "confidence": "high"})
+    service.save_turtle_snapshot(run["id"], _turtle_snapshot(fact["id"]))
+    research = fallback_synthesis()
+    research.recommendation = ModelRecommendation(action="avoid", confidence="medium", status="provisional",
+                                                   conclusion="龟龟计算不足以支持建仓，但仍建议规避并补充现金流证据。",
+                                                   next_steps=["补充年报现金流附注"], risk_boundary=["现金流持续恶化"])
+    output = database.add_research_output(run["id"], kind="qualitative", schema_version="1.0",
+                                          data=research.model_dump(mode="json"), status="provisional")
+    draft = service.generate_draft_report(run["id"])
+    text = draft.read_text(encoding="utf-8")
+    assert "## 0. 执行摘要" in text
+    assert "## 4. 定性维度（D1–D6）" in text
+    assert "企业护城河判断" in text
+    assert "模型研究建议" in text
+    assert "avoid" in text
+    database.add_review(run["id"], "research_output", output["id"], "approve", "完整报告已人工确认")
+    final = service.finalize(run["id"])
+    assert final.exists()
+    assert "人工最终决定 | **已锁定**" in final.read_text(encoding="utf-8")

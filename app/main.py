@@ -47,7 +47,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Turtle Investment Agent", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Turtle Investment Agent", version="0.2.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
                    allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
 
@@ -92,7 +92,8 @@ def analysis_detail(run_id: UUID, request: Request) -> dict:
     return {"run": run, "sources": database.list_sources(run_id), "evidence": database.list_evidence(run_id),
             "facts": database.list_facts(run_id), "calculations": database.list_calculations(run_id),
             "claims": database.list_claims(run_id), "reviews": database.list_reviews(run_id),
-            "turtle_snapshot": database.latest_turtle_snapshot(run_id)}
+            "turtle_snapshot": database.latest_turtle_snapshot(run_id),
+            "qualitative_research": database.latest_research_output(run_id, "qualitative")}
 
 
 @app.post("/api/analyses/{run_id}/sources/upload", status_code=201)
@@ -122,6 +123,8 @@ def capture_web_source(run_id: UUID, payload: SourceCreate, request: Request) ->
         response.raise_for_status()
         if len(response.content) > 10 * 1024 * 1024:
             raise ValueError("网页快照超过 10 MB 上限")
+        if "pdf" in response.headers.get("content-type", "").lower() or payload.url.lower().split("?", 1)[0].endswith(".pdf"):
+            return service(request).add_downloaded_pdf(run_id, url=payload.url, title=payload.title, content=response.content)
         return service(request).add_web_source(run_id, kind=payload.kind.value, url=payload.url, title=payload.title,
                                                captured_at=(payload.captured_at or datetime.now().astimezone()).isoformat(), content=response.content)
     except (requests.RequestException, ValueError) as exc:
@@ -211,6 +214,41 @@ def import_tushare_facts(run_id: UUID, request: Request) -> dict:
         return service(request).import_tushare_atomic_facts(run_id)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/analyses/{run_id}/collect-tushare", status_code=202)
+def collect_tushare(run_id: UUID, request: Request, background_tasks: BackgroundTasks) -> dict:
+    get_run_or_404(db(request), run_id)
+    background_tasks.add_task(service(request).collect_tushare_data, run_id)
+    return {"status": "queued", "message": "Tushare 数据采集已排队。"}
+
+
+@app.post("/api/analyses/{run_id}/run-full", status_code=202)
+def run_full_research(run_id: UUID, request: Request, background_tasks: BackgroundTasks) -> dict:
+    get_run_or_404(db(request), run_id)
+    background_tasks.add_task(service(request).run_full_research, run_id)
+    return {"status": "queued", "message": "完整龟龟研究已排队：数据、六维研究、计算与报告草稿。"}
+
+
+@app.get("/api/analyses/{run_id}/qualitative-report")
+def download_qualitative_report(run_id: UUID, request: Request):
+    get_run_or_404(db(request), run_id)
+    path = request.app.state.artifacts.qualitative_report_path(run_id)
+    if not path.exists():
+        raise HTTPException(404, "尚未生成六维商业质量报告")
+    return FileResponse(path, media_type="text/markdown", filename=f"qualitative-{run_id}.md")
+
+
+@app.post("/api/analyses/{run_id}/research/review", status_code=201)
+def review_research(run_id: UUID, payload: ReviewCreate, request: Request) -> dict:
+    output = db(request).latest_research_output(run_id, "qualitative")
+    if not output:
+        raise HTTPException(404, "尚未生成模型研究建议")
+    review = db(request).add_review(run_id, "research_output", output["id"], payload.decision.value, payload.reason)
+    if payload.decision.value in {"approve", "waive"} and db(request).latest_turtle_snapshot(run_id):
+        db(request).update_run(run_id, gate_status="ready", status="ready_for_review")
+        db(request).add_event(run_id, "info", "review", "整份模型研究建议已人工确认；可锁定正式报告。")
+    return review
 
 
 @app.post("/api/analyses/{run_id}/claims/{claim_id}/review", status_code=201)

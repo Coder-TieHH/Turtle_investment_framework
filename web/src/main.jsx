@@ -62,6 +62,21 @@ function ClaimList({ claims, reviews, runId, refresh }) {
   return <section><h3>研究声明与人工确认</h3>{claims.length === 0 ? <Empty text="模型或人工尚未提交带证据的研究声明。无声明时无法生成策略信号。"/> : claims.map(claim => <article className="claim" key={claim.id}><header><b>{claim.claim_type}</b><span>{claim.confidence} 置信度</span><span className={claim.verification_status}>{claim.verification_status}</span></header><p>{claim.text}</p><footer>证据 {JSON.parse(claim.evidence_ids_json).map(id => id.slice(0, 8)).join(', ') || '—'} · {byTarget[claim.id] ? `人工：${byTarget[claim.id].decision}` : '尚未人工确认'}</footer>{!byTarget[claim.id] && claim.verification_status === 'verified' && <div className="actions"><button onClick={() => review(claim.id, 'approve')}>确认</button><button className="subtle" onClick={() => review(claim.id, 'reject')}>拒绝</button><button className="subtle" onClick={() => review(claim.id, 'waive')}>豁免</button></div>}</article>)}</section>
 }
 
+function ResearchPanel({ researchOutput, reviews, runId, refresh }) {
+  const [error, setError] = useState('')
+  if (!researchOutput) return <section><h3>六维商业质量与模型建议</h3><Empty text="尚未生成 D1–D6 研究；可直接运行完整龟龟研究。" /></section>
+  let research
+  try { research = JSON.parse(researchOutput.data_json) } catch { return <section><h3>六维商业质量与模型建议</h3><Empty text="研究产物无法读取。" /></section> }
+  const review = async decision => {
+    const reason = window.prompt('填写人工确认、拒绝或豁免理由：')
+    if (!reason) return
+    try { await api(`/analyses/${runId}/research/review`, { method: 'POST', body: JSON.stringify({ decision, reason }) }); await refresh() } catch (err) { setError(err.message) }
+  }
+  const reviewRecord = reviews.find(item => item.target_type === 'research_output' && item.target_id === researchOutput.id)
+  const labels = { buy: '买入', watch: '观察', avoid: '规避', wait_for_validation: '等待验证' }
+  return <section className="research-panel"><h3>六维商业质量与模型建议</h3><p>{research.executive_summary}</p><div className="dimension-grid">{research.dimensions.map(d => <article className="dimension" key={d.key}><b>{d.key} · {d.title}</b><span>{d.rating} · {d.status}</span><p>{d.summary}</p></article>)}</div><article className="recommendation"><b>模型研究建议（待人工确认）</b><h4>{labels[research.recommendation.action] || research.recommendation.action}</h4><p>{research.recommendation.conclusion}</p>{research.recommendation.divergence_from_turtle && <p>与龟龟信号的分歧：{research.recommendation.divergence_from_turtle}</p>}<p>状态：{research.recommendation.status} · 置信度：{research.recommendation.confidence}</p></article><p>人工审核：{reviewRecord ? reviewRecord.decision : '尚未确认'}</p>{!reviewRecord && <div className="actions"><button onClick={() => review('approve')}>确认整份研究建议</button><button className="subtle" onClick={() => review('reject')}>拒绝</button><button className="subtle" onClick={() => review('waive')}>豁免</button></div>}{error && <p className="error">{error}</p>}<a href={`/api/analyses/${runId}/qualitative-report`} target="_blank">下载完整 D1–D6 商业质量报告</a></section>
+}
+
 function TurtleSnapshotPanel({ runId, snapshot, refresh }) {
   const [value, setValue] = useState(snapshot?.data_json || '')
   const [preview, setPreview] = useState(null)
@@ -93,20 +108,22 @@ function ModelSettings() {
 function AnalysisView({ runId, onBack }) {
   const [detail, setDetail] = useState(null); const [events, setEvents] = useState([]); const [error, setError] = useState('')
   const refresh = async () => { try { setDetail(await api(`/analyses/${runId}`)) } catch (err) { setError(err.message) } }
-  useEffect(() => { refresh(); const stream = new EventSource(`/api/analyses/${runId}/events`); stream.addEventListener('progress', e => setEvents(current => [...current.slice(-49), JSON.parse(e.data)])); return () => stream.close() }, [runId])
+  useEffect(() => { refresh(); const stream = new EventSource(`/api/analyses/${runId}/events`); stream.addEventListener('progress', e => { setEvents(current => [...current.slice(-49), JSON.parse(e.data)]); refresh() }); return () => stream.close() }, [runId])
   const finalize = async () => { try { const output = await api(`/analyses/${runId}/finalize`, { method: 'POST' }); window.open(output.report_url, '_blank'); refresh() } catch (err) { setError(err.message) } }
   const analyze = async () => { try { await api(`/analyses/${runId}/analyze`, { method: 'POST' }); setError('') } catch (err) { setError(err.message) } }
+  const runFull = async () => { try { await api(`/analyses/${runId}/run-full`, { method: 'POST' }); setError('') } catch (err) { setError(err.message) } }
   const importTushare = async () => { try { await api(`/analyses/${runId}/tushare-facts`, { method: 'POST' }); setError(''); refresh() } catch (err) { setError(err.message) } }
   if (!detail) return <main className="loading">正在加载任务…</main>
-  const { run, sources, evidence, facts, calculations, claims, reviews, turtle_snapshot } = detail
+  const { run, sources, evidence, facts, calculations, claims, reviews, turtle_snapshot, qualitative_research } = detail
   return <main><button className="back" onClick={onBack}>← 所有任务</button><header className="analysis-header"><div><p className="eyebrow">龟龟投资 Agent · {run.market}</p><h1>{run.stock_code}</h1><p>{run.prompt || '未提供额外任务说明'}</p></div><Gate run={run}/></header>
     {error && <p className="error">{error}</p>}
-    <div className="notice"><b>正式结论门禁：</b>{run.gate_status === 'ready' ? '所有证据与人工审核已满足，可生成正式研究报告。' : '缺少证据、复核或人工确认时，系统不会给出策略信号或仓位建议。'}</div>
+    <div className="notice"><b>研究与发布：</b>{run.gate_status === 'ready' ? '可锁定正式报告。' : '草稿始终会输出模型研究建议；数值策略信号由 Python 计算，正式版仍需人工确认。'}</div>
     <div className="grid two"><UploadSource runId={runId} refresh={refresh}/><section><h3>来源与数据时点</h3>{sources.length ? sources.map(s => <div className="source" key={s.id}><b>{s.title}</b><span>{s.kind} · SHA-256 {s.sha256.slice(0, 12)}…</span>{s.url && <a href={s.url} target="_blank">原始页面</a>}</div>) : <Empty text="尚未添加来源。"/>}{sources.some(s => s.kind === 'market_data') && <button className="subtle" onClick={importTushare}>将 Tushare 快照导入原子事实</button>}</section></div>
     <EvidenceList evidence={evidence} sources={sources}/>
-    <section className="agent-action"><div><h3>受约束 Agent 分析</h3><p>模型仅接收页级证据，返回 Schema 约束的事实与声明；第二个模型将独立复核每条声明。</p></div><button disabled={!evidence.length} onClick={analyze}>开始提取与复核</button></section>
+    <section className="agent-action"><div><h3>完整龟龟研究</h3><p>自动采集 Tushare 快照、生成 D1–D6 与护城河研究、执行 Python 龟龟计算，并输出完整报告草稿。</p></div><div className="actions"><button onClick={runFull}>运行完整龟龟研究</button><button className="subtle" disabled={!evidence.length} onClick={analyze}>仅提取与复核</button><a className="button-like subtle" href={`/api/analyses/${runId}/draft-report`} target="_blank">下载完整报告草稿</a></div></section>
     <div className="grid two"><section><h3>已验证事实 <small>{facts.filter(f => f.verified).length}/{facts.length}</small></h3>{facts.length ? facts.map(f => <div className="fact" key={f.id}><b>{f.name}</b><span>{f.value}</span><em>{f.validation_status === 'rejected' ? '已拒绝' : f.verified ? '已验证' : '待验证'}</em></div>) : <Empty text="事实提取将只接受可回链证据的内容。"/>}</section><section><h3>确定性计算 <small>{calculations.length}</small></h3>{calculations.length ? calculations.map(c => <div className="fact" key={c.id}><b>{c.name}</b><span>{c.result} {c.unit}</span><code>{c.formula}</code></div>) : <Empty text="估值、阈值和仓位仅由 Python 计算服务写入。"/>}</section></div>
     <ClaimList claims={claims} reviews={reviews} runId={runId} refresh={refresh}/>
+    <ResearchPanel researchOutput={qualitative_research} reviews={reviews} runId={runId} refresh={refresh}/>
     <TurtleSnapshotPanel runId={runId} snapshot={turtle_snapshot} refresh={refresh}/>
     <section><h3>任务事件</h3><div className="events">{events.length ? events.map(e => <p key={e.id}><time>{new Date(e.created_at).toLocaleTimeString()}</time><b>{e.phase}</b>{e.message}</p>) : <Empty text="等待实时事件…"/>}</div></section>
     <footer className="finalize"><button disabled={run.gate_status !== 'ready'} onClick={finalize}>生成并锁定正式研究报告</button><span>报告不会连接券商或执行任何交易。</span></footer>

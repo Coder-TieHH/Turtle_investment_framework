@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 from uuid import UUID
 
@@ -15,6 +18,9 @@ from app.documents import ArtifactStore, create_ocr_derivative, extract_pdf_evid
 from app.evidence import is_whitelisted_url, verify_citation
 from app.gates import GateEvaluation, evaluate_gate
 from app.providers import build_provider
+from app.research import (RESEARCH_SCHEMA_VERSION, ResearchItem, ResearchSynthesis,
+                          fallback_synthesis, render_complete_turtle_report,
+                          render_incomplete_turtle_report, render_qualitative_report)
 from app.schemas import Market, ProviderSettings
 from app.turtle import TurtleSnapshot, calculate_turtle, render_turtle_report
 from app.tushare_import import parse_tushare_markdown
@@ -95,6 +101,16 @@ class AnalysisService:
             self.db.update_run(run_id, status="ready_for_review")
             self.db.add_event(run_id, "info", "document", f"已提取 {count} 个页级证据块，等待事实与结论审核。")
         self.refresh_gate(run_id)
+        return source
+
+    def add_downloaded_pdf(self, run_id: UUID | str, *, url: str, content: bytes, title: str | None = None) -> dict:
+        """Persist an allowlisted PDF URL with the same evidence treatment as an upload."""
+        filename = (title or url.rsplit("/", 1)[-1].split("?", 1)[0] or "annual_report.pdf")
+        source = self.add_uploaded_pdf(run_id, filename if filename.lower().endswith(".pdf") else f"{filename}.pdf", io.BytesIO(content), title=title or filename)
+        # Preserve the original official URL for auditability.
+        with self.db.connection() as conn:
+            conn.execute("UPDATE sources SET url=? WHERE id=?", (url, source["id"]))
+        source["url"] = url
         return source
 
     def add_web_source(self, run_id: UUID | str, *, kind: str, url: str, title: str | None, captured_at: str | None, content: bytes) -> dict:
@@ -199,8 +215,8 @@ class AnalysisService:
         try:
             result = _ModelExtraction.model_validate(build_provider(settings).generate_json(system=system, prompt=prompt, schema=extraction_schema))
         except Exception as exc:
-            self.db.update_run(run_id, status="blocked")
-            self.db.add_event(run_id, "error", "model", f"主模型输出不符合约束，已阻断：{exc}")
+            self.db.update_run(run_id, status="ready_for_review")
+            self.db.add_event(run_id, "error", "model", f"主模型提取失败，保留已有数据并继续生成待验证研究：{exc}")
             self.refresh_gate(run_id)
             return
         source_by_evidence = {item["id"]: item["source_id"] for item in evidence}
@@ -229,6 +245,128 @@ class AnalysisService:
         self.db.update_run(run_id, status="ready_for_review")
         self.db.add_event(run_id, "info", "model", "模型阶段结束；仅通过复核的声明可供人工确认。")
         self.refresh_gate(run_id)
+
+    def collect_tushare_data(self, run_id: UUID | str) -> dict:
+        """Run the existing collector into this run's immutable artifact store."""
+        run = self._require_run(run_id)
+        target = self.artifacts.run_dir(run_id) / "tushare_market.md"
+        project_root = Path(__file__).resolve().parents[1]
+        command = [sys.executable, str(project_root / "scripts" / "tushare_collector.py"), "--code", run["stock_code"], "--output", str(target)]
+        self.db.add_event(run_id, "info", "tushare", "开始获取 Tushare 财务、行情、分红与股东数据快照。")
+        completed = subprocess.run(command, cwd=project_root, capture_output=True, text=True, timeout=300, check=False)
+        if completed.returncode != 0 or not target.exists():
+            detail = (completed.stderr or completed.stdout or "unknown collector failure")[-1200:]
+            self.db.add_event(run_id, "warning", "tushare", f"Tushare 采集失败，研究将以现有来源继续：{detail}")
+            raise ValueError(f"Tushare 采集失败：{detail}")
+        source = self.db.add_source(run_id, kind="market_data", title="Tushare 市场与财务数据快照", url=None,
+                                    captured_at=None, sha256=self.artifacts.sha256(target), storage_path=str(target), is_primary=False)
+        count = extract_web_evidence(self.db, run_id, source["id"], target.read_bytes())
+        result = self.import_tushare_atomic_facts(run_id)
+        self.db.add_event(run_id, "info", "tushare", f"Tushare 快照完成：{count} 个证据块，{result['created']} 条原子事实。")
+        return {"source": source, "evidence_blocks": count, **result}
+
+    @staticmethod
+    def _calculation_records(result) -> list[dict]:
+        data = result.to_dict()
+        items = {
+            "owner_earnings_mm": ("Owner Earnings", "归母净利润 + D&A × (1 - 维持性 Capex 系数)", "百万"),
+            "aa_mm": ("AA 真实可支配现金结余", "近两年现金结余的算术平均", "百万"),
+            "gross_return_pct": ("R 粗算穿透回报率", "(净利润 × 支付率 × (1-股息税)+回购)/市值", "%"),
+            "penetration_return_pct": ("GG 精算穿透回报率", "(AA × 支付率 × (1-股息税)+回购)/市值", "%"),
+            "threshold_pct": ("II 策略门槛", "按市场无风险利率与龟龟规则取最大值", "%"),
+            "safety_margin_pct": ("KK 安全边际", "GG - II", "pct"),
+            "target_buy_price": ("目标买入价", "当前价格 × GG / II", "每股"),
+            "floor_price": ("综合基准价", "基准价方法的规则均值", "每股"),
+            "intrinsic_value": ("加权内在价值", "DCF / DDM / PE Band 的规则权重组合", "每股"),
+        }
+        return [{"key": key, "name": name, "formula": formula, "result": data.get(key), "unit": unit}
+                for key, (name, formula, unit) in items.items()]
+
+    def _record_turtle_calculations(self, run_id: UUID | str, result) -> None:
+        existing = {(item["name"], item["result"]) for item in self.db.list_calculations(run_id)}
+        for item in self._calculation_records(result):
+            if item["result"] is None:
+                continue
+            value = f"{item['result']:.6f}" if isinstance(item["result"], float) else str(item["result"])
+            if (item["name"], value) not in existing:
+                self.db.add_calculation(run_id, {"name": item["name"], "formula": item["formula"], "inputs": {"rule_version": result.rule_version}, "result": value, "unit": item["unit"]})
+
+    def _validate_research_references(self, run_id: UUID | str, research: ResearchSynthesis) -> ResearchSynthesis:
+        evidence_ids = {item["id"] for item in self.db.list_evidence(run_id)}
+        fact_ids = {item["id"] for item in self.db.list_facts(run_id)}
+        def clean(item: ResearchItem) -> None:
+            if set(item.evidence_ids) - evidence_ids or set(item.fact_ids) - fact_ids:
+                item.status = "provisional"
+            item.evidence_ids = [value for value in item.evidence_ids if value in evidence_ids]
+            item.fact_ids = [value for value in item.fact_ids if value in fact_ids]
+        for dimension in research.dimensions:
+            for item in dimension.findings + dimension.risks:
+                clean(item)
+            if dimension.status == "confirmed" and not any(item.evidence_ids or item.fact_ids for item in dimension.findings):
+                dimension.status = "provisional"
+        for item in research.catalysts + research.counter_thesis + research.recommendation.rationale:
+            clean(item)
+        return research
+
+    def run_qualitative_research(self, run_id: UUID | str) -> dict:
+        """Generate D1--D6 and advice. A failed model creates a visible draft, not a dead end."""
+        run = self._require_run(run_id)
+        evidence = self.db.list_evidence(run_id)
+        stored = self.db.latest_turtle_snapshot(run_id)
+        calculation_context = "{}"
+        if stored:
+            snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
+            result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
+            self._record_turtle_calculations(run_id, result)
+            calculation_context = json.dumps({item["key"]: item["result"] for item in self._calculation_records(result)}, ensure_ascii=False)
+        research, status = fallback_synthesis(), "missing"
+        raw_settings = self.db.get_setting("model")
+        if evidence and raw_settings:
+            settings = ProviderSettings.model_validate(raw_settings)
+            system = (
+                "你是龟龟投资策略基本面研究员，只返回 JSON，不执行工具。必须完整输出 D1-D6：商业模式、护城河、外部环境、治理、MD&A、控股结构。"
+                "结论仅可引用给定 evidence_id、fact_id 或 calculation_keys；未知信息标记 missing/provisional。"
+                "无论策略否决或数据不足，都必须给出模型研究建议、下一步、观察条件、风险边界和与策略的分歧。"
+                "不得创造财务数字、目标价或仓位；数值只能用 calculation_keys 引用。"
+            )
+            prompt = f"标的：{run['stock_code']}，市场：{run['market']}。\nPython 计算键和值：{calculation_context}\n\n证据：\n{self._evidence_context(evidence)}"
+            try:
+                research = ResearchSynthesis.model_validate(build_provider(settings).generate_json(system=system, prompt=prompt, schema=ResearchSynthesis.model_json_schema()))
+                if {item.key for item in research.dimensions} != {"D1", "D2", "D3", "D4", "D5", "D6"}:
+                    raise ValueError("D1-D6 必须各出现一次")
+                research = self._validate_research_references(run_id, research)
+                status = "provisional" if any(item.status != "confirmed" for item in research.dimensions) else "confirmed"
+                self.db.add_event(run_id, "info", "research", "主模型已完成 D1-D6、护城河和模型研究建议。")
+            except Exception as exc:
+                self.db.add_event(run_id, "warning", "research", f"六维模型研究失败；输出待验证草稿：{exc}")
+        else:
+            self.db.add_event(run_id, "warning", "research", "缺少证据或模型配置；已生成待验证的六维研究和下一步建议。")
+        row = self.db.add_research_output(run_id, kind="qualitative", schema_version=RESEARCH_SCHEMA_VERSION,
+                                          data=research.model_dump(mode="json"), status=status)
+        path = self.artifacts.qualitative_report_path(run_id)
+        path.write_text(render_qualitative_report(run, research) + "\n", encoding="utf-8")
+        return {**row, "research": research.model_dump(mode="json"), "report_path": str(path)}
+
+    def run_full_research(self, run_id: UUID | str) -> None:
+        """One local task mirroring the legacy pipeline with inspectable artifacts."""
+        self._require_run(run_id)
+        self.db.update_run(run_id, status="extracting")
+        if not any(item["kind"] == "market_data" for item in self.db.list_sources(run_id)):
+            try:
+                self.collect_tushare_data(run_id)
+            except Exception:
+                pass
+        if not self.db.latest_turtle_snapshot(run_id):
+            try:
+                self.build_tushare_snapshot(run_id)
+            except Exception as exc:
+                self.db.add_event(run_id, "warning", "turtle", f"尚不能建立完整数值快照：{exc}")
+        if self.db.list_evidence(run_id) and self.db.get_setting("model"):
+            self.run_model_analysis(run_id)
+        self.run_qualitative_research(run_id)
+        self.generate_draft_report(run_id)
+        self.db.update_run(run_id, status="ready_for_review")
+        self.db.add_event(run_id, "info", "workflow", "完整龟龟研究草稿已生成，等待人工确认。")
 
     def _verify_claims(self, run_id: UUID | str, settings: ProviderSettings, claims: list[dict], evidence: list[dict]) -> None:
         if not claims:
@@ -312,6 +450,7 @@ class AnalysisService:
         digest = hashlib.sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
         stored = self.db.add_turtle_snapshot(run_id, canonical, snapshot.supporting_fact_ids, digest)
         result = calculate_turtle(snapshot, self._require_run(run_id)["market"], self._require_run(run_id)["holding_channel"])
+        self._record_turtle_calculations(run_id, result)
         self.db.add_event(run_id, "info", "turtle", f"龟龟快照 v{stored['version']} 已验证并计算（规则 v{result.rule_version}）。")
         return {**stored, "result": result.to_dict()}
 
@@ -331,14 +470,20 @@ class AnalysisService:
     def generate_draft_report(self, run_id: UUID | str) -> Path:
         run = self._require_run(run_id)
         stored = self.db.latest_turtle_snapshot(run_id)
-        if not stored:
-            self.build_tushare_snapshot(run_id)
-            stored = self.db.latest_turtle_snapshot(run_id)
-        snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
-        result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
+        output = self.db.latest_research_output(run_id, "qualitative")
+        research = ResearchSynthesis.model_validate(json.loads(output["data_json"])) if output else fallback_synthesis()
+        qualitative_path = self.artifacts.qualitative_report_path(run_id)
+        qualitative_path.write_text(render_qualitative_report(run, research) + "\n", encoding="utf-8")
         path = self.artifacts.draft_report_path(run_id)
-        path.write_text(render_turtle_report(run, snapshot, result, self.db.list_claims(run_id), self.db.list_reviews(run_id), draft=True) + "\n", encoding="utf-8")
-        self.db.add_event(run_id, "info", "draft", "完整龟龟报告草稿已生成；等待人工确认后才可锁定正式版。")
+        if stored:
+            snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
+            result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
+            report = render_complete_turtle_report(run, snapshot, result, research, self.db.list_sources(run_id), draft=True, reviews=self.db.list_reviews(run_id))
+        else:
+            report = render_incomplete_turtle_report(run, research, self.db.list_sources(run_id))
+        path.write_text(report + "\n", encoding="utf-8")
+        self.artifacts.complete_report_path(run_id).write_text(report + "\n", encoding="utf-8")
+        self.db.add_event(run_id, "info", "draft", "完整龟龟报告和六维商业质量报告草稿已生成；等待人工确认。")
         return path
 
     def write_validation_diagnostics(self, run_id: UUID | str) -> Path:
@@ -414,6 +559,26 @@ class AnalysisService:
         return text[start:end]
 
     def finalize(self, run_id: UUID | str) -> Path:
+        research_output = self.db.latest_research_output(run_id, "qualitative")
+        if research_output:
+            reviews = self.db.list_reviews(run_id)
+            confirmed = any(item["target_type"] == "research_output" and item["target_id"] == research_output["id"]
+                            and item["decision"] in {"approve", "waive"} for item in reviews)
+            if not confirmed:
+                raise PermissionError("正式报告需先确认或豁免整份模型研究建议，并填写审核理由。")
+            run = self._require_run(run_id)
+            stored = self.db.latest_turtle_snapshot(run_id)
+            if not stored:
+                raise PermissionError("正式报告缺少可追溯的龟龟计算快照。")
+            snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
+            result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
+            research = ResearchSynthesis.model_validate(json.loads(research_output["data_json"]))
+            report = render_complete_turtle_report(run, snapshot, result, research, self.db.list_sources(run_id), draft=False, reviews=reviews)
+            path = self.artifacts.report_path(run_id)
+            path.write_text(report + "\n", encoding="utf-8")
+            self.db.update_run(run_id, status="finalized", gate_status="ready")
+            self.db.add_event(run_id, "info", "finalize", "完整龟龟正式报告已根据人工确认锁定。")
+            return path
         gate = self.refresh_gate(run_id)
         if gate.status != "ready":
             raise PermissionError("正式报告已被证据门禁阻断：" + "；".join(gate.reasons))

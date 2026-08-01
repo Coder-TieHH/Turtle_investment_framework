@@ -91,6 +91,12 @@ class Database:
                   fact_ids_json TEXT NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL,
                   UNIQUE(run_id, version)
                 );
+                CREATE TABLE IF NOT EXISTS research_outputs (
+                  id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
+                  kind TEXT NOT NULL, version INTEGER NOT NULL, schema_version TEXT NOT NULL,
+                  data_json TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
+                  UNIQUE(run_id, kind, version)
+                );
                 """
             )
             fact_columns = {row["name"] for row in conn.execute("PRAGMA table_info(facts)").fetchall()}
@@ -201,6 +207,22 @@ class Database:
     def latest_turtle_snapshot(self, run_id: UUID | str) -> dict[str, Any] | None:
         with self.connection() as conn:
             row = conn.execute("SELECT * FROM turtle_snapshots WHERE run_id=? ORDER BY version DESC LIMIT 1", (str(run_id),)).fetchone()
+        return dict(row) if row else None
+
+    def add_research_output(self, run_id: UUID | str, *, kind: str, schema_version: str, data: dict[str, Any], status: str) -> dict[str, Any]:
+        with self.connection() as conn:
+            current = conn.execute("SELECT COALESCE(MAX(version), 0) AS version FROM research_outputs WHERE run_id=? AND kind=?", (str(run_id), kind)).fetchone()
+            row = {"id": str(uuid4()), "run_id": str(run_id), "kind": kind, "version": int(current["version"]) + 1,
+                   "schema_version": schema_version, "data_json": json.dumps(data, ensure_ascii=False, sort_keys=True),
+                   "status": status, "created_at": utcnow()}
+            conn.execute("""INSERT INTO research_outputs
+                         (id,run_id,kind,version,schema_version,data_json,status,created_at)
+                         VALUES (:id,:run_id,:kind,:version,:schema_version,:data_json,:status,:created_at)""", row)
+        return row
+
+    def latest_research_output(self, run_id: UUID | str, kind: str = "qualitative") -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM research_outputs WHERE run_id=? AND kind=? ORDER BY version DESC LIMIT 1", (str(run_id), kind)).fetchone()
         return dict(row) if row else None
 
     def add_claim(self, run_id: UUID | str, data: dict[str, Any], verification_status: str) -> dict[str, Any]:
