@@ -1,5 +1,34 @@
 # 龟龟投资框架 (Turtle Investment Framework)
 
+> **本地 Agent 应用（新增）**：项目现包含一个证据优先的本地工作台。它不会自动交易；模型输出必须能回链到一手来源或 Python 计算，且正式报告需要人工确认。
+
+## 本地 Agent 工作台
+
+```bash
+# 后端（仅监听 127.0.0.1:8000）
+python -m pip install -r requirements.txt
+python scripts/run_agent.py
+
+# 另开一个终端启动 React 前端（http://127.0.0.1:5173）
+cd web
+npm install
+npm run dev
+```
+
+运行数据保存在 `.turtle-agent/`（已忽略，不会提交），其中包括 SQLite 审计库、上传文件、不可变哈希和正式报告。可配置 `TURTLE_AGENT_HOME` 改变其位置。
+
+工作流为：创建任务 → 上传一手披露 PDF → 形成逐页证据 → 提交可验证事实和声明 → 人工确认 → 生成正式研究报告。证据不足、来源冲突或未确认时，系统会阻断策略信号和仓位建议。
+
+扫描 PDF 会优先调用本机已安装的 `ocrmypdf` 生成本地 OCR 衍生件；不可用或提取失败时保持阻断，绝不将扫描件内容当作已验证证据。
+
+```bash
+# 仅运行 Agent 门禁回归测试
+python -m pytest tests/test_agent_evidence.py -q
+
+# 删除本地 SQLite 与工件库（不可恢复；需显式确认）
+python scripts/clean_agent_data.py --yes
+```
+
 AI 辅助的 A 股/港股/美股基本面分析系统。混合架构：Python 脚本完成确定性数据采集，LLM 提示词驱动定性分析与多因子评估。
 
 > **当前版本：v2.0-beta** — PDF-first 单 Agent 架构 + 独立估值模块 + Pre-flight 合并 + 实战验证。详见 [CHANGELOG_V2.md](CHANGELOG_V2.md)。

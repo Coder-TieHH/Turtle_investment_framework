@@ -39,6 +39,11 @@ output/*/pdf_sections.json
 scripts/output/
 notebooks/output/
 
+# Local Turtle Agent runtime (SQLite, artifacts, uploaded source snapshots)
+.turtle-agent/
+web/node_modules/
+web/dist/
+
 # Local Tushare connectivity test (contains hardcoded token)
 scripts/test_tushare_http.py
 
