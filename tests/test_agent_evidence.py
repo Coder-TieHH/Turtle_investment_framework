@@ -65,6 +65,34 @@ def test_claude_compatible_gateway_uses_complete_configured_endpoint(monkeypatch
     assert provider.session.trust_env is False
 
 
+def test_claude_gateway_sends_bearer_and_native_auth_headers(monkeypatch):
+    monkeypatch.setenv("CLAUDE_GATEWAY_KEY", "test-key")
+    provider = build_provider(ProviderSettings(
+        provider="anthropic",
+        api_base="https://gateway.example/messages",
+        api_key_env="CLAUDE_GATEWAY_KEY",
+        primary_model="claude-test",
+    ))
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"content": [{"text": "{}"}]}
+
+    def post(url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return Response()
+
+    provider.session.post = post
+    assert provider.generate_json(system="system", prompt="prompt", schema={}) == {}
+    assert captured["headers"]["x-api-key"] == "test-key"
+    assert captured["headers"]["Authorization"] == "Bearer test-key"
+
+
 def test_tushare_gateway_bypasses_only_its_own_system_proxy(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
     bypass_system_proxy_for_tushare("https://ts-2.cwy666.com/")

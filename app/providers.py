@@ -56,9 +56,15 @@ class AnthropicProvider(ModelProvider):
             self.session.trust_env = False
 
     def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+        headers = {"x-api-key": self.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        # Claude Code gateways configured through ANTHROPIC_AUTH_TOKEN commonly
+        # require Bearer auth as well as the native x-api-key header.  The
+        # official API continues to work with x-api-key alone.
+        if self.api_url != self.OFFICIAL_MESSAGES_URL:
+            headers["Authorization"] = f"Bearer {self.api_key}"
         response = self.session.post(
             self.api_url,
-            headers={"x-api-key": self.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+            headers=headers,
             json={"model": self.model, "max_tokens": 4096, "temperature": 0, "system": system,
                   "messages": [{"role": "user", "content": f"{prompt}\n\nReturn JSON only matching: {json.dumps(schema)}"}]}, timeout=90,
         )
