@@ -169,6 +169,34 @@ def turtle_preview(run_id: UUID, request: Request) -> dict:
         raise HTTPException(422, str(exc)) from exc
 
 
+@app.post("/api/analyses/{run_id}/turtle-snapshot/from-tushare", status_code=201)
+def build_tushare_snapshot(run_id: UUID, request: Request) -> dict:
+    get_run_or_404(db(request), run_id)
+    try:
+        return service(request).build_tushare_snapshot(run_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/analyses/{run_id}/draft-report")
+def create_draft_report(run_id: UUID, request: Request) -> dict:
+    get_run_or_404(db(request), run_id)
+    try:
+        path = service(request).generate_draft_report(run_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"status": "draft", "report_url": f"/api/analyses/{run_id}/draft-report", "path": str(path)}
+
+
+@app.get("/api/analyses/{run_id}/draft-report")
+def download_draft_report(run_id: UUID, request: Request):
+    get_run_or_404(db(request), run_id)
+    path = request.app.state.artifacts.draft_report_path(run_id)
+    if not path.exists():
+        raise HTTPException(404, "尚未生成报告草稿")
+    return FileResponse(path, media_type="text/markdown", filename=f"turtle-draft-{run_id}.md")
+
+
 @app.post("/api/analyses/{run_id}/analyze", status_code=202)
 def run_model_analysis(run_id: UUID, request: Request, background_tasks: BackgroundTasks) -> dict:
     get_run_or_404(db(request), run_id)

@@ -18,6 +18,7 @@ from app.providers import build_provider
 from app.schemas import Market, ProviderSettings
 from app.turtle import TurtleSnapshot, calculate_turtle, render_turtle_report
 from app.tushare_import import parse_tushare_markdown
+from app.tushare_snapshot import build_snapshot_data
 
 
 def detect_market(code: str) -> Market:
@@ -322,6 +323,23 @@ class AnalysisService:
         snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
         result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
         return {"snapshot": stored, "result": result.to_dict()}
+
+    def build_tushare_snapshot(self, run_id: UUID | str) -> dict:
+        payload = build_snapshot_data(self.db.list_facts(run_id))
+        return self.save_turtle_snapshot(run_id, payload)
+
+    def generate_draft_report(self, run_id: UUID | str) -> Path:
+        run = self._require_run(run_id)
+        stored = self.db.latest_turtle_snapshot(run_id)
+        if not stored:
+            self.build_tushare_snapshot(run_id)
+            stored = self.db.latest_turtle_snapshot(run_id)
+        snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
+        result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
+        path = self.artifacts.draft_report_path(run_id)
+        path.write_text(render_turtle_report(run, snapshot, result, self.db.list_claims(run_id), self.db.list_reviews(run_id), draft=True) + "\n", encoding="utf-8")
+        self.db.add_event(run_id, "info", "draft", "完整龟龟报告草稿已生成；等待人工确认后才可锁定正式版。")
+        return path
 
     def write_validation_diagnostics(self, run_id: UUID | str) -> Path:
         """Write a human-readable list of rejected evidence bindings only."""

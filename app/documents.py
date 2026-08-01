@@ -42,6 +42,9 @@ class ArtifactStore:
     def report_path(self, run_id: UUID | str) -> Path:
         return self.run_dir(run_id) / "report.md"
 
+    def draft_report_path(self, run_id: UUID | str) -> Path:
+        return self.run_dir(run_id) / "draft_report.md"
+
     def validation_diagnostics_path(self, run_id: UUID | str) -> Path:
         return self.run_dir(run_id) / "validation_diagnostics.md"
 

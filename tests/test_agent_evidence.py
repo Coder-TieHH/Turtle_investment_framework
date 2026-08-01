@@ -186,6 +186,16 @@ def test_claim_requires_evidence_then_human_approval_to_finalize(tmp_path):
     assert "非自动交易指令" in report.read_text(encoding="utf-8")
 
 
+def test_draft_report_is_available_before_human_confirmation(tmp_path):
+    database, service, run, source, evidence = _evidence_run(tmp_path)
+    fact = service.add_fact(run["id"], {"name": "营业收入", "value": "123.45", "value_type": "number", "source_id": source["id"],
+                                         "evidence_id": evidence["id"], "quote": "营业收入为123.45亿元", "confidence": "high"})
+    service.save_turtle_snapshot(run["id"], _turtle_snapshot(fact["id"]))
+    report = service.generate_draft_report(run["id"])
+    assert report.exists()
+    assert "待人工确认草稿" in report.read_text(encoding="utf-8")
+
+
 def test_turtle_calculation_is_deterministic_and_uses_market_tax_rules():
     snapshot = TurtleSnapshot.model_validate(_turtle_snapshot("00000000-0000-0000-0000-000000000001"))
     result = calculate_turtle(snapshot, "CN", None)
