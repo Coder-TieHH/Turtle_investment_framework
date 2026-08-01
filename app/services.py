@@ -328,6 +328,8 @@ class AnalysisService:
                 "结论仅可引用给定 evidence_id、fact_id 或 calculation_keys；未知信息标记 missing/provisional。"
                 "无论策略否决或数据不足，都必须给出模型研究建议、下一步、观察条件、风险边界和与策略的分歧。"
                 "不得创造财务数字、目标价或仓位；数值只能用 calculation_keys 引用。"
+                "为适配本地网关：executive_summary 不超过180字，thesis 不超过220字；每个维度 summary 不超过180字、最多2条 findings、1条 risks、2条 monitoring；"
+                "每条 statement 不超过100字；recommendation 的 conclusion 不超过160字、每个列表最多3项。输出紧凑 JSON，总长度必须小于8000个中文字符。"
             )
             prompt = f"标的：{run['stock_code']}，市场：{run['market']}。\nPython 计算键和值：{calculation_context}\n\n证据：\n{self._evidence_context(evidence)}"
             try:

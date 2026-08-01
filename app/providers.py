@@ -88,7 +88,7 @@ class AnthropicProvider(ModelProvider):
         response = self.session.post(
             self.api_url,
             headers=headers,
-            json={"model": self.model, "max_tokens": 4096, "temperature": 0, "system": system,
+            json={"model": self.model, "max_tokens": int(os.getenv("TURTLE_MODEL_MAX_TOKENS", "12000")), "temperature": 0, "system": system,
                   "messages": [{"role": "user", "content": f"{prompt}\n\nReturn JSON only matching: {json.dumps(schema)}"}]},
             timeout=int(os.getenv("TURTLE_MODEL_TIMEOUT_SECONDS", str(self.DEFAULT_TIMEOUT_SECONDS))),
         )
