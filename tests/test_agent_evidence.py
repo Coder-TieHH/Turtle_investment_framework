@@ -62,6 +62,7 @@ def test_claude_compatible_gateway_uses_complete_configured_endpoint(monkeypatch
         primary_model="claude-test",
     ))
     assert provider.api_url == "https://one.iflytek.com/api/llm/console/chat"
+    assert provider.session.trust_env is False
 
 
 def test_tushare_gateway_bypasses_only_its_own_system_proxy(monkeypatch):

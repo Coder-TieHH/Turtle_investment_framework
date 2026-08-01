@@ -48,9 +48,15 @@ class AnthropicProvider(ModelProvider):
     def __init__(self, api_key: str, model: str, api_base: str | None = None):
         self.api_key, self.model = api_key, model
         self.api_url = api_base.rstrip("/") if api_base else self.OFFICIAL_MESSAGES_URL
+        self.session = requests.Session()
+        # An explicitly configured Claude-compatible gateway is already the
+        # final API hop.  On this desktop a system proxy terminates its TLS
+        # connection, so do not route that custom endpoint through it.
+        if api_base:
+            self.session.trust_env = False
 
     def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
-        response = requests.post(
+        response = self.session.post(
             self.api_url,
             headers={"x-api-key": self.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
             json={"model": self.model, "max_tokens": 4096, "temperature": 0, "system": system,
