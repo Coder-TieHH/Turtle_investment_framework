@@ -55,34 +55,62 @@ def _destination(href: str) -> str:
 
 
 def discover_official_urls(query: str, market: str, domain: str, *, limit: int = 2,
-                           get=requests.get) -> list[SearchHit]:
+                           get=None) -> list[SearchHit]:
     """Discover a small set of official URLs; search pages are never evidence.
 
     DuckDuckGo is used only as a directory.  Every returned URL is separately
     checked against the product's source whitelist before it can be fetched or
     saved.  Passing ``get`` makes the security boundary easy to regression test.
     """
+    if get is None:
+        # The desktop proxy used by some model gateways rejects ordinary web
+        # requests.  Discovery is public-source access and must not inherit a
+        # gateway-only proxy setting.
+        session = requests.Session()
+        session.trust_env = False
+        get = session.get
     lookup = f"site:{domain} {query}"[:500]
-    response = get("https://html.duckduckgo.com/html/", params={"q": lookup}, timeout=20,
-                   headers={"User-Agent": "Turtle-Investment-Agent/0.2 official-source-discovery"})
-    response.raise_for_status()
-    parser = _ResultParser()
-    parser.feed(response.text)
-    found: list[SearchHit] = []
-    seen: set[str] = set()
-    for href, title in parser.links:
-        url = _destination(href)
-        if url in seen or not url.startswith(("https://", "http://")):
+    sources = [
+        ("https://html.duckduckgo.com/html/", {"q": lookup}),
+        # DuckDuckGo is unavailable on some mainland networks.  Bing is a
+        # discovery fallback only; its result page is never persisted as a
+        # research source or treated as evidence.
+        ("https://www.bing.com/search", {"q": lookup}),
+    ]
+    last_error: requests.RequestException | None = None
+    response_received = False
+    for source_url, params in sources:
+        try:
+            response = get(source_url, params=params, timeout=20,
+                           headers={"User-Agent": "Mozilla/5.0 Turtle-Investment-Agent/0.2"})
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            last_error = exc
             continue
-        if not is_whitelisted_url(market, url).ok:
-            continue
-        # The plan may only ask for its selected official domain, not any
-        # neighbouring allowlisted host returned by the search engine.
-        host = (urlparse(url).hostname or "").lower()
-        if host != domain.lower() and not host.endswith("." + domain.lower()):
-            continue
-        seen.add(url)
-        found.append(SearchHit(url=url, title=title or "模型检索到的官方资料"))
-        if len(found) >= limit:
-            break
-    return found
+        response_received = True
+        parser = _ResultParser()
+        parser.feed(response.text)
+        found: list[SearchHit] = []
+        seen: set[str] = set()
+        for href, title in parser.links:
+            url = _destination(href)
+            if url in seen or not url.startswith(("https://", "http://")):
+                continue
+            if not is_whitelisted_url(market, url).ok:
+                continue
+            # The plan may only ask for its selected official domain, not any
+            # neighbouring allowlisted host returned by the search engine.
+            host = (urlparse(url).hostname or "").lower()
+            if host != domain.lower() and not host.endswith("." + domain.lower()):
+                continue
+            seen.add(url)
+            found.append(SearchHit(url=url, title=title or "模型检索到的官方资料"))
+            if len(found) >= limit:
+                break
+        if found:
+            return found
+    if response_received:
+        return []
+    if last_error:
+        raise last_error
+    return []

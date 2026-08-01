@@ -225,6 +225,14 @@ class Database:
             row = conn.execute("SELECT * FROM research_outputs WHERE run_id=? AND kind=? ORDER BY version DESC LIMIT 1", (str(run_id), kind)).fetchone()
         return dict(row) if row else None
 
+    def latest_usable_research_output(self, run_id: UUID | str, kind: str = "qualitative") -> dict[str, Any] | None:
+        """Return the most recent non-fallback research artifact for retry safety."""
+        with self.connection() as conn:
+            row = conn.execute("""SELECT * FROM research_outputs
+                                  WHERE run_id=? AND kind=? AND status != 'missing'
+                                  ORDER BY version DESC LIMIT 1""", (str(run_id), kind)).fetchone()
+        return dict(row) if row else None
+
     def add_claim(self, run_id: UUID | str, data: dict[str, Any], verification_status: str) -> dict[str, Any]:
         row = {"id": str(uuid4()), "run_id": str(run_id), "text": data["text"], "claim_type": data["claim_type"], "confidence": data["confidence"],
                "fact_ids_json": json.dumps([str(x) for x in data["fact_ids"]]), "evidence_ids_json": json.dumps([str(x) for x in data["evidence_ids"]]),

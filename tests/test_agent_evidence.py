@@ -298,7 +298,7 @@ def test_model_planned_official_search_rejects_unapproved_domains(tmp_path, monk
 
     calls = []
     monkeypatch.setattr("app.services.build_provider", lambda settings: FakeProvider())
-    monkeypatch.setattr("app.services.discover_official_urls", lambda query, market, domain: calls.append((query, market, domain)) or [])
+    monkeypatch.setattr("app.services.discover_official_urls", lambda query, market, domain, **kwargs: calls.append((query, market, domain)) or [])
     result = service.run_official_research(run["id"])
     assert result == {"planned": 2, "discovered": 0, "captured": 0}
     assert calls == [("600887 分红公告", "CN", "cninfo.com.cn")]

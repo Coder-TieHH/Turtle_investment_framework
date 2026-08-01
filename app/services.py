@@ -374,13 +374,15 @@ class AnalysisService:
         # identical allowlist/discovery/snapshot pipeline.
         plan.tasks.extend(item for item in required if (item.question, item.target_domain) not in planned_keys)
         existing_urls = {item["url"] for item in self.db.list_sources(run_id) if item.get("url")}
+        session = requests.Session()
+        session.trust_env = False
         discovered = captured = 0
         for task in plan.tasks:
             if task.target_domain not in allowed_domains:
                 self.db.add_event(run_id, "warning", "research-search", f"丢弃非白名单检索域名：{task.target_domain}")
                 continue
             try:
-                hits = discover_official_urls(task.query, run["market"], task.target_domain)
+                hits = discover_official_urls(task.query, run["market"], task.target_domain, get=session.get)
             except requests.RequestException as exc:
                 self.db.add_event(run_id, "warning", "research-search", f"官方资料检索失败（{task.question}）：{exc}")
                 continue
@@ -389,8 +391,8 @@ class AnalysisService:
                 if hit.url in existing_urls:
                     continue
                 try:
-                    response = requests.get(hit.url, timeout=30, allow_redirects=False,
-                                            headers={"User-Agent": "Turtle-Investment-Agent/0.2 research snapshot"})
+                    response = session.get(hit.url, timeout=30, allow_redirects=False,
+                                           headers={"User-Agent": "Turtle-Investment-Agent/0.2 research snapshot"})
                     response.raise_for_status()
                     if len(response.content) > 10 * 1024 * 1024:
                         raise ValueError("网页快照超过 10 MB 上限")
@@ -482,6 +484,7 @@ class AnalysisService:
             result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
             self._record_turtle_calculations(run_id, result)
             calculation_context = json.dumps({item["key"]: item["result"] for item in self._calculation_records(result)}, ensure_ascii=False)
+        prior = self.db.latest_usable_research_output(run_id, "qualitative")
         research, status = fallback_synthesis(), "missing"
         raw_settings = self.db.get_setting("model")
         if evidence and raw_settings:
@@ -504,6 +507,15 @@ class AnalysisService:
                 self.db.add_event(run_id, "info", "research", "主模型已完成 D1-D6、护城河和模型研究建议。")
             except Exception as exc:
                 self.db.add_event(run_id, "warning", "research", f"六维模型研究失败；输出待验证草稿：{exc}")
+                # A temporary gateway/JSON failure must not erase the last
+                # usable D1--D6 research result.  Preserve it as the new
+                # version and make the failure visible in the audit log.
+                if prior and prior["status"] != "missing":
+                    research = ResearchSynthesis.model_validate(json.loads(prior["data_json"]))
+                    status = prior["status"]
+                    research.unresolved_items = list(dict.fromkeys(
+                        research.unresolved_items + ["本次六维模型复核失败，沿用上一版有效研究；请在模型服务恢复后重新复核。"]
+                    ))[:20]
         else:
             self.db.add_event(run_id, "warning", "research", "缺少证据或模型配置；已生成待验证的六维研究和下一步建议。")
         row = self.db.add_research_output(run_id, kind="qualitative", schema_version=RESEARCH_SCHEMA_VERSION,
