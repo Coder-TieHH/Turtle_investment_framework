@@ -13,6 +13,7 @@ from app.services import AnalysisService
 from app.turtle import TurtleSnapshot, calculate_turtle
 from app.providers import build_provider
 from app.schemas import ProviderSettings
+from scripts.config import bypass_system_proxy_for_tushare
 
 
 def _service(tmp_path: Path) -> tuple[Database, AnalysisService]:
@@ -61,6 +62,14 @@ def test_claude_compatible_gateway_uses_complete_configured_endpoint(monkeypatch
         primary_model="claude-test",
     ))
     assert provider.api_url == "https://one.iflytek.com/api/llm/console/chat"
+
+
+def test_tushare_gateway_bypasses_only_its_own_system_proxy(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1")
+    bypass_system_proxy_for_tushare("https://ts-2.cwy666.com/")
+    assert set(__import__("os").environ["NO_PROXY"].split(",")) == {
+        "localhost", "127.0.0.1", "ts-2.cwy666.com"
+    }
 
 
 def test_official_source_policy_accepts_and_rejects_domains():

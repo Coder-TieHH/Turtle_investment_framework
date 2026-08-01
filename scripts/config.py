@@ -8,6 +8,7 @@ import glob
 import threading
 import time
 from typing import Optional
+from urllib.parse import urlparse
 
 
 # Shared by all collector/screener clients in this Python process.  The
@@ -90,6 +91,25 @@ def get_http_proxy_url() -> Optional[str]:
     return url
 
 
+def bypass_system_proxy_for_tushare(url: str) -> None:
+    """Keep the assigned Tushare gateway out of a local HTTP(S) proxy.
+
+    Some desktop proxy clients advertise themselves through system settings.
+    The provider gateway is already the final Tushare transport, so sending it
+    through that proxy can cause a TLS EOF before the request reaches the
+    gateway.  Preserve existing exclusions and add only this gateway host.
+    """
+    host = urlparse(url).hostname
+    if not host:
+        return
+    existing = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+    excluded = {entry.strip().lower() for entry in existing.split(",") if entry.strip()}
+    if host.lower() not in excluded:
+        existing = ",".join(part for part in (existing.rstrip(","), host) if part)
+    os.environ["NO_PROXY"] = existing
+    os.environ["no_proxy"] = existing
+
+
 def get_api_mode() -> str:
     """Resolve the active API mode.
 
@@ -170,6 +190,7 @@ def build_pro_api(token: Optional[str] = None, *, timeout: int = 30):
                 "http_proxy 模式需要在 .env 中设置 TUSHARE_HTTP_URL，"
                 "例如 http://121.40.135.59:8010/"
             )
+        bypass_system_proxy_for_tushare(url)
         # The assigned proxy requires the SDK's internal DataApi address to be
         # changed.  Set both the class and instance attributes: the former
         # matches the provider's documented example and the latter covers an
