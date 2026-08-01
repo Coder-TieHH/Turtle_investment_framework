@@ -144,6 +144,10 @@ class TurtleResult:
     ddm_value: float | None
     pe_band_value: float | None
     intrinsic_value: float | None
+    operating_leverage_lambda: float | None
+    lambda_reliability: str
+    lambda_warnings: list[str]
+    lambda_pairs: list[dict]
     annual_rows: list[dict]
     valuation_rows: list[dict]
     warnings: list[str]
@@ -266,6 +270,40 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
     if not recent_cash_breakdown_complete:
         warnings.append("AA 使用 FCF 降级计算；完整龟龟精算需补充真实现金收入与经营性现金支出。")
     aa = statistics.mean(residuals[:2])
+
+    # Legacy §17.5: operating leverage is derived from the deterministic
+    # cash-surplus series, not from a model judgement.  It deliberately uses
+    # the base surplus (before optional V/X adjustments) to preserve the
+    # original sensitivity-analysis convention.
+    lambda_annuals = sorted(
+        [entry for entry in annuals if entry.real_cash_revenue_mm is not None and entry.operating_cash_expense_mm is not None],
+        key=lambda entry: entry.year,
+    )
+    lambda_pairs: list[dict] = []
+    for index in range(1, len(lambda_annuals)):
+        previous, current = lambda_annuals[index - 1], lambda_annuals[index]
+        previous_surplus = previous.real_cash_revenue_mm - previous.operating_cash_expense_mm - previous.capex_mm
+        current_surplus = current.real_cash_revenue_mm - current.operating_cash_expense_mm - current.capex_mm
+        revenue_change = current.revenue_mm - previous.revenue_mm
+        if revenue_change == 0:
+            continue
+        surplus_change = current_surplus - previous_surplus
+        lambda_pairs.append({"from_year": previous.year, "to_year": current.year,
+                             "delta_revenue_mm": revenue_change, "delta_surplus_mm": surplus_change,
+                             "value": surplus_change / revenue_change})
+    lambda_pairs = lambda_pairs[-3:]
+    operating_leverage = statistics.median([entry["value"] for entry in lambda_pairs]) if lambda_pairs else None
+    lambda_warnings: list[str] = []
+    lambda_revenues = [entry.revenue_mm for entry in lambda_annuals]
+    if len(lambda_revenues) >= 3 and min(lambda_revenues) > 0 and max(lambda_revenues) / min(lambda_revenues) - 1 < .10:
+        lambda_warnings.append("历史收入波幅不足10%，λ外推可靠性低")
+    if lambda_pairs and len({1 if entry["value"] >= 0 else -1 for entry in lambda_pairs}) > 1:
+        lambda_warnings.append("ΔSurplus/ΔRevenue符号不一致，成本结构可能变化")
+    if operating_leverage is not None and (operating_leverage > 3 or operating_leverage < 0):
+        lambda_warnings.append(f"λ={operating_leverage:.2f}异常，建议人工核查")
+    lambda_reliability = ("多项警告或异常" if len(lambda_warnings) >= 2 or (operating_leverage is not None and (operating_leverage > 3 or operating_leverage < 0))
+                          else "有一项警告" if lambda_warnings else "正常")
+    warnings.extend(lambda_warnings)
     buyback = statistics.mean([entry.canceling_buyback_mm for entry in annuals[:3]])
     tax, threshold = _tax_rate(market, holding_channel), _threshold(market, snapshot.risk_free_rate_pct)
     gross_return = ((latest.net_profit_mm * payout / 100 * (1 - tax / 100) + buyback) / snapshot.market_cap_mm * 100) if payout is not None else None
@@ -326,7 +364,8 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
     return TurtleResult(TURTLE_RULE_VERSION, company_type, revenue_cagr, profit_cagr,
                         roe_avg, payout, buyback, tax, threshold, owner_earnings, aa, aa_basis, gross_return, penetration, adjusted_margin,
                         free_cash, net_cash, fcf_yield, credibility, trap, position, target, floor, premium, wacc, dcf, ddm, pe_band,
-                        intrinsic, annual_rows, valuation_rows, warnings)
+                        intrinsic, operating_leverage, lambda_reliability, lambda_warnings, lambda_pairs,
+                        annual_rows, valuation_rows, warnings)
 
 
 def _number(value: float | None, decimals: int = 2) -> str:

@@ -7,9 +7,9 @@ from urllib.parse import urlparse
 
 
 OFFICIAL_DOMAINS = {
-    "CN": ("cninfo.com.cn", "sse.com.cn", "szse.cn", "csrc.gov.cn", "stats.gov.cn"),
+    "CN": ("cninfo.com.cn", "sse.com.cn", "szse.cn", "csrc.gov.cn", "stats.gov.cn", "chinabond.com.cn", "pbc.gov.cn"),
     "HK": ("hkexnews.hk", "hkex.com.hk", "hkma.gov.hk", "censtatd.gov.hk"),
-    "US": ("sec.gov", "investor.gov", "bea.gov", "bls.gov"),
+    "US": ("sec.gov", "investor.gov", "bea.gov", "bls.gov", "treasury.gov"),
 }
 
 

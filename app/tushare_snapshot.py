@@ -29,6 +29,18 @@ def build_snapshot_data(facts: Iterable[dict]) -> dict:
         except ValueError:
             return default
 
+    def latest_metric(metric: str) -> float | None:
+        """Read a dated metric such as §14's treasury yield from the snapshot."""
+        matches = [fact for fact in verified if f" | {metric} | " in fact["name"]]
+        if not matches:
+            return None
+        # Tushare dates are YYYYMMDD; lexical order is chronological.
+        matches.sort(key=lambda fact: fact["name"].rsplit(" | ", 1)[-1], reverse=True)
+        try:
+            return _number(matches[0]["value"])
+        except ValueError:
+            return None
+
     years = ["2025", "2024", "2023", "2022", "2021"]
     annuals = []
     for year in years:
@@ -55,12 +67,18 @@ def build_snapshot_data(facts: Iterable[dict]) -> dict:
         annual["operating_cash_expense_mm"] = maybe("W 合计", year)
     price = value("当前价格", "内容")
     market_cap_mm = value("总市值 (万元)", "内容") / 100
-    notes = ["无风险利率接口缺失，本次计算使用 1.75% 的明示假设。"]
+    risk_free_rate = latest_metric("10年期国债收益率 (%)") or latest_metric("美国10年期国债收益率 (%)")
+    notes = []
+    if risk_free_rate is None:
+        risk_free_rate = 1.75
+        notes.append("无风险利率接口缺失，本次计算使用 1.75% 的明示假设。")
+    if any("回购金额" in fact["name"] for fact in verified):
+        notes.append("回购用途未区分，O暂记0；将检索官方公告核实注销、员工持股或市值管理用途。")
     return {
         "company_name": next(f["value"] for f in verified if f["name"].endswith(" | 公司名称 | 内容")),
         "industry": next(f["value"] for f in verified if f["name"].endswith(" | 行业 | 内容")), "currency": "CNY",
         "market_cap_mm": market_cap_mm, "current_price": price, "total_shares_mm": market_cap_mm / price,
-        "risk_free_rate_pct": 1.75, "cash_mm": value("货币资金", "2025"),
+        "risk_free_rate_pct": risk_free_rate, "cash_mm": value("货币资金", "2025"),
         "short_investments_mm": maybe("交易性金融资产", "2025", 0), "interest_bearing_debt_mm": value("有息负债（百万元）", "2025"),
         "historical_low_price": maybe("10年最低", "值"), "maintenance_capex_coefficient": 1.0,
         "latest_dividend_per_share": maybe("每股现金分红(税前)", "2025"),

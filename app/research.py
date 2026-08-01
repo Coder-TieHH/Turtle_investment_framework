@@ -136,8 +136,15 @@ def _calculation_trace(snapshot: TurtleSnapshot, result: TurtleResult, market: s
         f"6. **II（策略门槛）** = {threshold_base}；Rf = {_num(snapshot.risk_free_rate_pct)}%，所以 II = **{_num(result.threshold_pct)}%**。",
         f"7. **KK（安全边际）** = GG − II = {_num(result.penetration_return_pct)}% − {_num(result.threshold_pct)}% = **{_num(result.safety_margin_pct)} pct**。",
         f"8. **目标买入价** = 当前价 × GG ÷ II = {_num(snapshot.current_price)} × {_num(result.penetration_return_pct)}% ÷ {_num(result.threshold_pct)}% = **{_num(result.target_buy_price)} {snapshot.currency}/股**。",
-        "",
     ]
+    if result.lambda_pairs:
+        pair_text = "；".join(
+            f"{item['from_year']}→{item['to_year']}：Δ结余 {_num(item['delta_surplus_mm'])} ÷ Δ收入 {_num(item['delta_revenue_mm'])} = {_num(item['value'], 4)}"
+            for item in result.lambda_pairs
+        )
+        warning_text = f"；警告：{'；'.join(result.lambda_warnings)}" if result.lambda_warnings else ""
+        lines.append(f"9. **经营杠杆 λ** = 最近三组 ΔSurplus ÷ ΔRevenue 的中位数：{pair_text}；λ = **{_num(result.operating_leverage_lambda, 4)}**；可靠性：**{result.lambda_reliability}**{warning_text}。")
+    lines.append("")
     return lines
 
 
@@ -264,7 +271,7 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
     if rec.observation_conditions:
         lines.extend(["", "观察条件："] + [f"- {item}" for item in rec.observation_conditions])
     lines.extend(["", "## 附录 A：数据校验与来源", "", f"- 来源数量：{len(sources)}；支持计算事实：{len(snapshot.supporting_fact_ids)}。"])
-    for note in snapshot.data_quality_notes + research.unresolved_items:
+    for note in dict.fromkeys(result.warnings + snapshot.data_quality_notes + research.unresolved_items):
         lines.append(f"- ⚠️ {note}")
     lines.extend(["", "## 附录 B：人工审核", "", f"- 审核记录：{len(reviews)} 条。", "- 本报告为研究结论，非自动交易指令；模型建议不替代人工最终决定。", ""])
     return "\n".join(lines)

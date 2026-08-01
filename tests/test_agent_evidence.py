@@ -112,8 +112,10 @@ def test_tushare_gateway_bypasses_only_its_own_system_proxy(monkeypatch):
 
 def test_official_source_policy_accepts_and_rejects_domains():
     assert is_whitelisted_url("CN", "https://static.cninfo.com.cn/report.pdf").ok
+    assert is_whitelisted_url("CN", "https://yield.chinabond.com.cn/curve").ok
     assert is_whitelisted_url("HK", "https://www.hkexnews.hk/listedco/listconews").ok
     assert is_whitelisted_url("US", "https://www.sec.gov/Archives/edgar/data/1").ok
+    assert is_whitelisted_url("US", "https://home.treasury.gov/resource-center/data-chart-center").ok
     assert not is_whitelisted_url("CN", "https://random-finance-blog.example/claim").ok
 
 
@@ -250,6 +252,9 @@ def test_legacy_gree_snapshot_reproduces_turtle_core_metrics():
     assert abs(result.wacc_pct - 6.23) < 0.01
     assert abs(result.dcf_value - 356.40) < 0.1
     assert abs(result.ddm_value - 67.17) < 0.2
+    assert abs(result.operating_leverage_lambda - 0.3351) < 0.0001
+    assert result.lambda_reliability == "有一项警告"
+    assert result.lambda_warnings == ["ΔSurplus/ΔRevenue符号不一致，成本结构可能变化"]
 
 
 def test_model_output_is_independently_verified_before_human_review(tmp_path, monkeypatch):
@@ -297,6 +302,22 @@ def test_model_planned_official_search_rejects_unapproved_domains(tmp_path, monk
     result = service.run_official_research(run["id"])
     assert result == {"planned": 2, "discovered": 0, "captured": 0}
     assert calls == [("600887 分红公告", "CN", "cninfo.com.cn")]
+
+
+def test_missing_rf_and_buyback_purpose_force_official_search_tasks(tmp_path):
+    database, service, run, source, evidence = _evidence_run(tmp_path)
+    fact = service.add_fact(run["id"], {"name": "收入", "value": "123.45", "value_type": "number", "source_id": source["id"],
+                                         "evidence_id": evidence["id"], "quote": "营业收入为123.45亿元", "confidence": "high"})
+    payload = _turtle_snapshot(fact["id"])
+    payload["data_quality_notes"] = ["无风险利率接口缺失，本次计算使用 1.75% 的明示假设。",
+                                      "回购用途未区分，O暂记0；将检索官方公告核实注销、员工持股或市值管理用途。"]
+    service.save_turtle_snapshot(run["id"], payload)
+    tasks = service._required_official_search_tasks(run["id"])
+    assert {(task.question, task.target_domain) for task in tasks} >= {
+        ("补充无风险利率", "chinabond.com.cn"),
+        ("核实回购用途与注销情况", "cninfo.com.cn"),
+        ("补充§8行业与竞争的官方行业数据", "stats.gov.cn"),
+    }
 
 
 def test_complete_report_keeps_d1_d6_and_model_advice_when_strategy_is_not_buildable(tmp_path):
