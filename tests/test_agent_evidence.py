@@ -29,8 +29,8 @@ def _evidence_run(tmp_path: Path):
     return database, service, run, source, evidence
 
 
-def _turtle_snapshot(fact_id: str) -> dict:
-    return {
+def _turtle_snapshot(fact_id: str, moat_claim_id: str | None = None) -> dict:
+    payload = {
         "company_name": "Test Company", "currency": "CNY", "market_cap_mm": 1000, "current_price": 10,
         "total_shares_mm": 100, "risk_free_rate_pct": 1.8, "cash_mm": 300, "interest_bearing_debt_mm": 100,
         "maintenance_capex_coefficient": 1.0, "supporting_fact_ids": [fact_id],
@@ -43,6 +43,11 @@ def _turtle_snapshot(fact_id: str) -> dict:
              "depreciation_amortization_mm": 15, "total_equity_mm": 440, "gross_margin_pct": 28, "dividend_cash_mm": 40},
         ],
     }
+    if moat_claim_id:
+        payload["moat"] = {"rating": "中性", "industry_structure": "测试行业存在多家可替代供应商。",
+                           "nontechnical_claim_ids": [moat_claim_id], "competitor_claim_ids": [moat_claim_id],
+                           "durability_claim_ids": [moat_claim_id], "disconfirming_claim_ids": [moat_claim_id]}
+    return payload
 
 
 def test_official_source_policy_accepts_and_rejects_domains():
@@ -84,12 +89,13 @@ def test_claim_requires_evidence_then_human_approval_to_finalize(tmp_path):
                                            "fact_ids": [fact["id"]], "evidence_ids": [evidence["id"]], "calculation_ids": []})
     assert service.refresh_gate(run["id"]).status == "review_required"
     database.add_review(run["id"], "claim", claim["id"], "approve", "证据与表述一致。")
-    snapshot = service.save_turtle_snapshot(run["id"], _turtle_snapshot(fact["id"]))
+    snapshot = service.save_turtle_snapshot(run["id"], _turtle_snapshot(fact["id"], claim["id"]))
     assert snapshot["result"]["rule_version"] == "2.0.0"
     assert service.refresh_gate(run["id"]).status == "ready"
     report = service.finalize(run["id"])
     assert report.exists()
     assert "GG" in report.read_text(encoding="utf-8")
+    assert "Greenwald" in report.read_text(encoding="utf-8")
     assert "非自动交易指令" in report.read_text(encoding="utf-8")
 
 

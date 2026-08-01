@@ -49,6 +49,15 @@ $env:TURTLE_AGENT_PORT = "8011"
 
 复制 `.env.sample` 为 `.env`，填写 Tushare token。模型密钥不写入 SQLite：在界面设置模型供应商、模型名称及密钥的环境变量名，再把密钥放入 `.env` 或系统环境变量。
 
+```dotenv
+TUSHARE_TOKEN=你的_tushare_pro_token
+OPENAI_API_KEY=你的_openai_key
+# 或：ANTHROPIC_API_KEY=你的_claude_key
+# 或：DEEPSEEK_API_KEY=你的_deepseek_key
+```
+
+模型设置页中的“密钥环境变量”必须与 `.env` 左侧变量名相同；Claude 选择 `Anthropic Claude`，其他兼容服务选择 `OpenAI / DeepSeek / OpenAI-compatible` 并填写其 API 地址。`.env` 已被 Git 忽略，密钥不会提交。
+
 运行期数据库、上传文件、网页快照、报告与选股缓存默认存放在 `.turtle-agent/`，该目录不会提交 Git。用以下命令明确清理：
 
 ```powershell

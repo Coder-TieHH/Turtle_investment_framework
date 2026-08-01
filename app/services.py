@@ -238,8 +238,12 @@ class AnalysisService:
 
     def refresh_gate(self, run_id: UUID | str) -> GateEvaluation:
         gate = evaluate_gate(sources=self.db.list_sources(run_id), evidence=self.db.list_evidence(run_id), facts=self.db.list_facts(run_id), claims=self.db.list_claims(run_id), reviews=self.db.list_reviews(run_id))
-        if gate.status == "ready" and not self.db.latest_turtle_snapshot(run_id):
-            gate = GateEvaluation("blocked", ["缺少已验证的龟龟计算快照，禁止生成策略信号或正式报告"])
+        if gate.status == "ready":
+            stored = self.db.latest_turtle_snapshot(run_id)
+            if not stored:
+                gate = GateEvaluation("blocked", ["缺少已验证的龟龟计算快照，禁止生成策略信号或正式报告"])
+            elif not TurtleSnapshot.model_validate(json.loads(stored["data_json"])).moat:
+                gate = GateEvaluation("blocked", ["缺少证据化的 D2 企业护城河评估，禁止生成完整正式报告"])
         run = self._require_run(run_id)
         status = "blocked" if gate.status == "blocked" else ("ready_for_review" if gate.status == "review_required" else run["status"])
         self.db.update_run(run_id, gate_status=gate.status, status=status)
@@ -254,6 +258,16 @@ class AnalysisService:
         missing = set(snapshot.supporting_fact_ids) - verified_fact_ids
         if missing:
             raise ValueError("龟龟快照只能引用当前任务内已验证的事实：" + ", ".join(sorted(missing)))
+        if snapshot.moat:
+            reviews = {(item["target_type"], item["target_id"]): item["decision"] for item in self.db.list_reviews(run_id)}
+            reviewed_claim_ids = {item["id"] for item in self.db.list_claims(run_id)
+                                  if item["verification_status"] == "verified" and reviews.get(("claim", item["id"])) in {"approve", "waive"}}
+            moat_claim_ids = set(snapshot.moat.nontechnical_claim_ids + snapshot.moat.technical_claim_ids
+                                 + snapshot.moat.competitor_claim_ids + snapshot.moat.durability_claim_ids
+                                 + snapshot.moat.disconfirming_claim_ids)
+            unreviewed = moat_claim_ids - reviewed_claim_ids
+            if unreviewed:
+                raise ValueError("护城河评估只能引用已复核并人工确认的声明：" + ", ".join(sorted(unreviewed)))
         canonical = snapshot.model_dump(mode="json")
         digest = hashlib.sha256(json.dumps(canonical, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
         stored = self.db.add_turtle_snapshot(run_id, canonical, snapshot.supporting_fact_ids, digest)
@@ -279,6 +293,8 @@ class AnalysisService:
         if not stored:
             raise PermissionError("正式报告已被阻断：缺少已验证的龟龟计算快照。")
         snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
+        if not snapshot.moat:
+            raise PermissionError("正式完整报告已被阻断：缺少证据化的 D2 企业护城河评估。")
         result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
         claims = self.db.list_claims(run_id)
         reviews = self.db.list_reviews(run_id)
