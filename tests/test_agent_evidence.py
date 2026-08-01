@@ -11,7 +11,7 @@ from app.evidence import is_whitelisted_url, verify_citation
 from app.gates import evaluate_gate
 from app.services import AnalysisService
 from app.turtle import TurtleSnapshot, calculate_turtle
-from app.providers import build_provider
+from app.providers import build_provider, parse_model_json
 from app.schemas import ProviderSettings
 from scripts.config import bypass_system_proxy_for_tushare
 
@@ -61,7 +61,7 @@ def test_claude_compatible_gateway_uses_complete_configured_endpoint(monkeypatch
         api_key_env="CLAUDE_GATEWAY_KEY",
         primary_model="claude-test",
     ))
-    assert provider.api_url == "https://one.iflytek.com/api/llm/console/chat"
+    assert provider.api_url == "https://one.iflytek.com/api/llm/console/chat/v1/messages"
     assert provider.session.trust_env is False
 
 
@@ -91,6 +91,11 @@ def test_claude_gateway_sends_bearer_and_native_auth_headers(monkeypatch):
     assert provider.generate_json(system="system", prompt="prompt", schema={}) == {}
     assert captured["headers"]["x-api-key"] == "test-key"
     assert captured["headers"]["Authorization"] == "Bearer test-key"
+
+
+def test_model_json_parser_accepts_fenced_or_prefixed_json_only():
+    assert parse_model_json("```json\n{\"ok\": true}\n```") == {"ok": True}
+    assert parse_model_json("Here is the result:\n{\"ok\": true}\n") == {"ok": True}
 
 
 def test_tushare_gateway_bypasses_only_its_own_system_proxy(monkeypatch):

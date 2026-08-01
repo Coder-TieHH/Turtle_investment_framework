@@ -4,12 +4,33 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from abc import ABC, abstractmethod
 from typing import Any
 
 import requests
 
 from app.schemas import ProviderSettings
+
+
+def parse_model_json(content: str) -> dict[str, Any]:
+    """Decode a schema response while tolerating a Markdown code fence.
+
+    This is deliberately a transport normalization only: the caller still
+    validates the decoded object against its Pydantic schema and evidence
+    gate.  Explanatory prose is never treated as a fact or claim.
+    """
+    cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", content, flags=re.IGNORECASE)
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        if start < 0:
+            raise
+        parsed, _ = json.JSONDecoder().raw_decode(cleaned[start:])
+    if not isinstance(parsed, dict):
+        raise ValueError("Model response must be a JSON object")
+    return parsed
 
 
 class ModelProvider(ABC):
@@ -33,21 +54,23 @@ class OpenAICompatibleProvider(ModelProvider):
         )
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]
-        return json.loads(content)
+        return parse_model_json(content)
 
 
 class AnthropicProvider(ModelProvider):
     """Anthropic Messages API, including gateways compatible with its protocol.
 
-    A configured ``api_base`` is a complete Messages endpoint for a Claude
-    compatible gateway, not a base to which this adapter appends a path.
+    A configured ``api_base`` is a Claude-compatible service endpoint.  The
+    native Messages path is appended unless the user already supplied it.
     """
 
     OFFICIAL_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+    DEFAULT_TIMEOUT_SECONDS = 240
 
     def __init__(self, api_key: str, model: str, api_base: str | None = None):
         self.api_key, self.model = api_key, model
-        self.api_url = api_base.rstrip("/") if api_base else self.OFFICIAL_MESSAGES_URL
+        base = api_base.rstrip("/") if api_base else None
+        self.api_url = (base if base and base.endswith("/v1/messages") else f"{base}/v1/messages") if base else self.OFFICIAL_MESSAGES_URL
         self.session = requests.Session()
         # An explicitly configured Claude-compatible gateway is already the
         # final API hop.  On this desktop a system proxy terminates its TLS
@@ -66,10 +89,11 @@ class AnthropicProvider(ModelProvider):
             self.api_url,
             headers=headers,
             json={"model": self.model, "max_tokens": 4096, "temperature": 0, "system": system,
-                  "messages": [{"role": "user", "content": f"{prompt}\n\nReturn JSON only matching: {json.dumps(schema)}"}]}, timeout=90,
+                  "messages": [{"role": "user", "content": f"{prompt}\n\nReturn JSON only matching: {json.dumps(schema)}"}]},
+            timeout=int(os.getenv("TURTLE_MODEL_TIMEOUT_SECONDS", str(self.DEFAULT_TIMEOUT_SECONDS))),
         )
         response.raise_for_status()
-        return json.loads(response.json()["content"][0]["text"])
+        return parse_model_json(response.json()["content"][0]["text"])
 
 
 def build_provider(settings: ProviderSettings, *, verifier: bool = False) -> ModelProvider:

@@ -46,8 +46,10 @@ class _ModelClaim(BaseModel):
 
 
 class _ModelExtraction(BaseModel):
-    facts: list[_ModelFact] = Field(default_factory=list)
-    claims: list[_ModelClaim] = Field(default_factory=list)
+    # A bounded first pass is more auditable and prevents a long annual report
+    # from turning one extraction request into an unbounded model response.
+    facts: list[_ModelFact] = Field(default_factory=list, max_length=30)
+    claims: list[_ModelClaim] = Field(default_factory=list, max_length=20)
 
 
 class _VerificationItem(BaseModel):
