@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from app.database import Database
@@ -100,6 +101,23 @@ def test_turtle_calculation_is_deterministic_and_uses_market_tax_rules():
     assert result.payout_anchor_pct == 50
     assert result.penetration_return_pct is not None
     assert result.position_advice != "数据不足：禁止给出仓位"
+
+
+def test_legacy_gree_snapshot_reproduces_turtle_core_metrics():
+    fixture = Path(__file__).with_name("legacy_gree_turtle_snapshot.json")
+    snapshot = TurtleSnapshot.model_validate(json.loads(fixture.read_text(encoding="utf-8")))
+    result = calculate_turtle(snapshot, "CN", None)
+    # Values from the legacy 2026-05-24 report/data pack; tolerances avoid display rounding noise.
+    assert abs(result.aa_mm - 24642.72) < 0.01
+    assert abs(result.payout_anchor_pct - 38.87) < 0.01
+    assert abs(result.penetration_return_pct - 4.41) < 0.01
+    assert abs(result.threshold_pct - 3.75) < 0.01
+    assert abs(result.safety_margin_pct - 0.66) < 0.01
+    assert abs(result.target_buy_price - 45.58) < 0.01
+    assert abs(result.floor_price - 25.05) < 0.01
+    assert abs(result.wacc_pct - 6.23) < 0.01
+    assert abs(result.dcf_value - 356.40) < 0.1
+    assert abs(result.ddm_value - 67.17) < 0.2
 
 
 def test_model_output_is_independently_verified_before_human_review(tmp_path, monkeypatch):

@@ -1,0 +1,32 @@
+{
+  "company_name": "格力电器",
+  "industry": "家用电器",
+  "currency": "CNY",
+  "market_cap_mm": 216998.4584,
+  "current_price": 38.74,
+  "total_shares_mm": 5601.405740836345,
+  "risk_free_rate_pct": 1.7519,
+  "cash_mm": 110553.01,
+  "short_investments_mm": 31336.45,
+  "interest_bearing_debt_mm": 84759.72,
+  "historical_low_price": 19.49,
+  "historical_pe_median": 7.7,
+  "beta": 1.0,
+  "debt_cost_pct": 2.75,
+  "effective_tax_rate_pct": 14.95,
+  "terminal_growth_pct": 3.0,
+  "dividend_growth_pct": 1.97,
+  "latest_dividend_per_share": 3.24,
+  "normalized_eps": 5.42,
+  "floor_dividend_per_share": 1.3332,
+  "maintenance_capex_coefficient": 1.0,
+  "qualitative": {"moat_rating": "优质", "cyclicality": "弱周期", "management_rating": "观察期", "payout_willingness": "中"},
+  "supporting_fact_ids": ["legacy-gree-2026-05-24"],
+  "annuals": [
+    {"year": 2025, "revenue_mm": 170447.06, "net_profit_mm": 29003.10, "operating_cash_flow_mm": 46383.11, "capex_mm": 1717.31, "depreciation_amortization_mm": 5054.58, "total_equity_mm": 145929.30, "gross_margin_pct": 28.44, "dividend_cash_mm": 5585.14, "real_cash_revenue_mm": 170447.06, "operating_cash_expense_mm": 147222.82},
+    {"year": 2024, "revenue_mm": 189163.65, "net_profit_mm": 32184.57, "operating_cash_flow_mm": 29369.25, "capex_mm": 3299.79, "depreciation_amortization_mm": 5256.91, "total_equity_mm": 137416.90, "gross_margin_pct": 29.43, "dividend_cash_mm": 16755.42, "real_cash_revenue_mm": 187333.53, "operating_cash_expense_mm": 156255.23},
+    {"year": 2023, "revenue_mm": 203979.27, "net_profit_mm": 29017.39, "operating_cash_flow_mm": 56398.43, "capex_mm": 5425.73, "depreciation_amortization_mm": 5283.33, "total_equity_mm": 116793.72, "gross_margin_pct": 30.57, "dividend_cash_mm": 13142.23, "real_cash_revenue_mm": 201320.97, "operating_cash_expense_mm": 172313.71},
+    {"year": 2022, "revenue_mm": 188988.38, "net_profit_mm": 24506.62, "operating_cash_flow_mm": 28668.44, "capex_mm": 6036.14, "depreciation_amortization_mm": 4969.95, "total_equity_mm": 96758.73, "gross_margin_pct": 26.04, "dividend_cash_mm": 11227.68, "real_cash_revenue_mm": 187471.38, "operating_cash_expense_mm": 166631.73},
+    {"year": 2021, "revenue_mm": 187868.87, "net_profit_mm": 23063.73, "operating_cash_flow_mm": 1894.36, "capex_mm": 5727.07, "depreciation_amortization_mm": 3644.42, "total_equity_mm": 103651.65, "gross_margin_pct": 24.28, "dividend_cash_mm": 16610.04}
+  ]
+}

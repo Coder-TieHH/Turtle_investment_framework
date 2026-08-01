@@ -69,8 +69,12 @@ class TurtleSnapshot(BaseModel):
     historical_pe_median: Optional[float] = Field(default=None, gt=0)
     beta: Optional[float] = Field(default=None, gt=0, le=5)
     debt_cost_pct: Optional[float] = Field(default=None, ge=0, le=30)
+    effective_tax_rate_pct: Optional[float] = Field(default=None, ge=0, le=100)
     terminal_growth_pct: Optional[float] = Field(default=None, ge=0, le=10)
     dividend_growth_pct: Optional[float] = Field(default=None, ge=-20, le=30)
+    latest_dividend_per_share: Optional[float] = Field(default=None, ge=0)
+    normalized_eps: Optional[float] = Field(default=None, gt=0)
+    floor_dividend_per_share: Optional[float] = Field(default=None, ge=0)
     maintenance_capex_coefficient: float = Field(default=1.0, ge=0.5, le=2.0)
     annuals: list[TurtleAnnual] = Field(min_length=3, max_length=6)
     qualitative: TurtleQualitative = Field(default_factory=TurtleQualitative)
@@ -171,15 +175,40 @@ def _valuation(market: str, snapshot: TurtleSnapshot, annuals: list[TurtleAnnual
     ke = snapshot.risk_free_rate_pct + beta * erp
     debt_weight = snapshot.interest_bearing_debt_mm / (snapshot.market_cap_mm + snapshot.interest_bearing_debt_mm)
     debt_cost = snapshot.debt_cost_pct if snapshot.debt_cost_pct is not None else snapshot.risk_free_rate_pct + 2.0
-    wacc = ke * (1 - debt_weight) + debt_cost * (1 - tax_default / 100) * debt_weight
+    effective_tax = snapshot.effective_tax_rate_pct if snapshot.effective_tax_rate_pct is not None else tax_default
+    wacc = ke * (1 - debt_weight) + debt_cost * (1 - effective_tax / 100) * debt_weight
     terminal_growth = snapshot.terminal_growth_pct if snapshot.terminal_growth_pct is not None else terminal_default
-    fcf_base = _mean([entry.operating_cash_flow_mm - entry.capex_mm for entry in annuals[:3]])
-    dcf = (fcf_base * (1 + terminal_growth / 100) / (wacc / 100 - terminal_growth / 100) / snapshot.total_shares_mm
-           if fcf_base is not None and wacc > terminal_growth else None)
-    dps = _mean([(entry.dividend_cash_mm or 0) / snapshot.total_shares_mm for entry in annuals[:3] if entry.dividend_cash_mm is not None])
+    fcf_series = [entry.operating_cash_flow_mm - entry.capex_mm for entry in annuals]
+    fcf_base = _mean(fcf_series[:3])
+    fcf_growth = _cagr(fcf_series)
+    g_conservative = (fcf_growth if fcf_growth is not None and fcf_growth > 0 else 5.0) * .8
+    projected: list[float] = []
+    if fcf_base is not None and wacc > terminal_growth:
+        growths = [g_conservative, g_conservative, (g_conservative + terminal_growth) / 2,
+                   ((g_conservative + terminal_growth) / 2 + terminal_growth) / 2, terminal_growth]
+        previous = fcf_base
+        for growth in growths:
+            previous *= 1 + growth / 100
+            projected.append(previous)
+        terminal_value = projected[-1] * (1 + terminal_growth / 100) / (wacc / 100 - terminal_growth / 100)
+        enterprise_value = sum(value / (1 + wacc / 100) ** (index + 1) for index, value in enumerate(projected)) + terminal_value / (1 + wacc / 100) ** 5
+        dcf = (enterprise_value + snapshot.cash_mm - snapshot.interest_bearing_debt_mm) / snapshot.total_shares_mm
+    else:
+        dcf = None
+    dps = snapshot.latest_dividend_per_share if snapshot.latest_dividend_per_share is not None else _mean([(entry.dividend_cash_mm or 0) / snapshot.total_shares_mm for entry in annuals[:3] if entry.dividend_cash_mm is not None])
     dividend_growth = snapshot.dividend_growth_pct if snapshot.dividend_growth_pct is not None else min(max((_cagr([entry.dividend_cash_mm or 0 for entry in annuals]) or 0), 0), terminal_growth)
-    ddm = dps * (1 + dividend_growth / 100) / (ke / 100 - dividend_growth / 100) if dps and ke > dividend_growth else None
-    pe = (annuals[0].net_profit_mm / snapshot.total_shares_mm * snapshot.historical_pe_median if snapshot.historical_pe_median else None)
+    if dps and ke > terminal_growth:
+        dividend = dps
+        phase_one = 0.0
+        for year in range(1, 6):
+            dividend *= 1 + dividend_growth / 100
+            phase_one += dividend / (1 + ke / 100) ** year
+        year_six_dividend = dividend * (1 + terminal_growth / 100)
+        ddm = phase_one + (year_six_dividend / (ke / 100 - terminal_growth / 100)) / (1 + ke / 100) ** 5
+    else:
+        ddm = None
+    normalized_eps = snapshot.normalized_eps if snapshot.normalized_eps is not None else _mean([entry.net_profit_mm / snapshot.total_shares_mm for entry in annuals[:3]])
+    pe = (normalized_eps * snapshot.historical_pe_median if snapshot.historical_pe_median else None)
     candidates = {"蓝筹价值型": [(dcf, .4), (ddm, .3), (pe, .3)], "成长型": [(dcf, .7), (pe, .3)], "混合型": [(dcf, .5), (ddm, .2), (pe, .3)]}[company_type]
     available = [(value, weight) for value, weight in candidates if value is not None]
     intrinsic = sum(value * weight for value, weight in available) / sum(weight for _, weight in available) if available else None
@@ -201,6 +230,7 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
     owner_earnings = latest.net_profit_mm + latest.depreciation_amortization_mm * (1 - snapshot.maintenance_capex_coefficient)
     residuals: list[float] = []
     annual_rows: list[dict] = []
+    recent_cash_breakdown_complete = all(entry.real_cash_revenue_mm is not None and entry.operating_cash_expense_mm is not None for entry in annuals[:2])
     for entry in annuals:
         fcf = entry.operating_cash_flow_mm - entry.capex_mm
         if entry.real_cash_revenue_mm is not None and entry.operating_cash_expense_mm is not None:
@@ -213,7 +243,7 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
         annual_rows.append({"year": entry.year, "revenue_mm": entry.revenue_mm, "net_profit_mm": entry.net_profit_mm,
                             "ocf_mm": entry.operating_cash_flow_mm, "capex_mm": entry.capex_mm, "fcf_mm": fcf,
                             "residual_mm": residual, "gross_margin_pct": entry.gross_margin_pct})
-    if basis.endswith("降级）"):
+    if not recent_cash_breakdown_complete:
         warnings.append("AA 使用 FCF 降级计算；完整龟龟精算需补充真实现金收入与经营性现金支出。")
     aa = statistics.mean(residuals[:2])
     buyback = statistics.mean([entry.canceling_buyback_mm for entry in annuals[:3]])
@@ -255,23 +285,26 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
     company_type = _company_type(roe_avg, payout, revenue_cagr, profit_cagr)
     wacc, dcf, ddm, pe_band, intrinsic = _valuation(market, snapshot, annuals, company_type)
     floors: list[tuple[str, float]] = []
-    if snapshot.current_assets_mm is not None and snapshot.total_liabilities_mm is not None:
-        floors.append(("净流动资产/股", (snapshot.current_assets_mm - snapshot.total_liabilities_mm) / snapshot.total_shares_mm))
+    floors.append(("净流动资产/股", net_cash / snapshot.total_shares_mm))
     if latest.total_equity_mm is not None:
         floors.append(("每股净资产", latest.total_equity_mm / snapshot.total_shares_mm))
     if snapshot.historical_low_price is not None:
         floors.append(("历史最低价", snapshot.historical_low_price))
-    if payout_values:
-        floors.append(("股息隐含价", (statistics.mean([entry.dividend_cash_mm or 0 for entry in annuals[:3]]) / snapshot.total_shares_mm) / (max(snapshot.risk_free_rate_pct, 3) / 100)))
+    dividend_floor = snapshot.floor_dividend_per_share
+    if dividend_floor is None and payout_values:
+        dividend_floor = statistics.mean([entry.dividend_cash_mm or 0 for entry in annuals[:3]]) / snapshot.total_shares_mm
+    if dividend_floor:
+        floors.append(("股息隐含价", dividend_floor / (max(snapshot.risk_free_rate_pct, 3) / 100)))
     positive_fcf = [row["fcf_mm"] for row in annual_rows if row["fcf_mm"] > 0]
-    if positive_fcf:
+    if positive_fcf and all(row["fcf_mm"] >= 0 for row in annual_rows):
         floors.append(("悲观 FCF 资本化", min(positive_fcf) / (threshold / 100) / snapshot.total_shares_mm))
     floor = _mean([value for _, value in floors])
     premium = (snapshot.current_price / floor - 1) * 100 if floor and floor > 0 else None
     valuation_rows = [{"method": method, "price": value} for method, value in floors]
     valuation_rows.extend({"method": method, "price": value} for method, value in [("DCF", dcf), ("DDM", ddm), ("PE Band", pe_band)] if value is not None)
+    aa_basis = "真实现金收入－经营支出－资本开支－投资支出－一次性流入" if recent_cash_breakdown_complete else "经营现金流－资本开支（缺少现金收入拆分，降级）"
     return TurtleResult(TURTLE_RULE_VERSION, company_type, revenue_cagr, profit_cagr,
-                        roe_avg, payout, buyback, tax, threshold, owner_earnings, aa, basis, gross_return, penetration, adjusted_margin,
+                        roe_avg, payout, buyback, tax, threshold, owner_earnings, aa, aa_basis, gross_return, penetration, adjusted_margin,
                         free_cash, net_cash, fcf_yield, credibility, trap, position, target, floor, premium, wacc, dcf, ddm, pe_band,
                         intrinsic, annual_rows, valuation_rows, warnings)
 
