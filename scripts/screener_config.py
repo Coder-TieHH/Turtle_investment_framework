@@ -83,7 +83,7 @@ class ScreenerConfig:
     weight_floor_premium: float = 0.20
 
     # --- Cache ---
-    cache_dir: str = "output/.screener_cache"
+    cache_dir: str = ".turtle-agent/screener-cache"
     cache_stock_basic_ttl_days: int = 7
     cache_daily_basic_ttl_days: int = 0  # 0 = same-day only
     cache_rf_ttl_days: int = 1

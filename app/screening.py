@@ -9,7 +9,13 @@ from typing import Any
 from app.database import Database
 
 
-def run_screening(db: Database, screening_id: str, config: dict[str, Any], project_root: Path) -> None:
+def run_screening(
+    db: Database,
+    screening_id: str,
+    config: dict[str, Any],
+    project_root: Path,
+    runtime_root: Path,
+) -> None:
     """No LLM participates in the screener; failures remain visible to the UI."""
     db.update_screening(screening_id, status="running")
     scripts_dir = str(project_root / "scripts")
@@ -19,7 +25,8 @@ def run_screening(db: Database, screening_id: str, config: dict[str, Any], proje
         from screener_config import ScreenerConfig
         from screener_core import TushareScreener
 
-        screener_config = ScreenerConfig()
+        # Caches are runtime data, never source-controlled project output.
+        screener_config = ScreenerConfig(cache_dir=str(runtime_root / "screener-cache"))
         for key in ("min_roe", "max_pe", "min_gross_margin"):
             if config.get(key) is not None:
                 setattr(screener_config, key, config[key])

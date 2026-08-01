@@ -221,7 +221,14 @@ def list_screenings(request: Request) -> list[dict]:
 @app.post("/api/screenings", status_code=202)
 def create_screening(payload: ScreeningCreate, request: Request, background_tasks: BackgroundTasks) -> dict:
     record = db(request).create_screening(payload.model_dump())
-    background_tasks.add_task(run_screening, db(request), record["id"], payload.model_dump(), PROJECT_ROOT)
+    background_tasks.add_task(
+        run_screening,
+        db(request),
+        record["id"],
+        payload.model_dump(),
+        PROJECT_ROOT,
+        RUNTIME_ROOT,
+    )
     return record
 
 

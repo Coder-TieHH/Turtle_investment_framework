@@ -18,34 +18,20 @@ ENV/
 *.swp
 *.swo
 
-# Claude Code
-.claude/*
-!.claude/commands/
-!.claude/skills/
-.claude/commands/report-to-html.md
-.agents/
+# User-local assistant configuration
+.claude/
 
 # OS
 .DS_Store
 Thumbs.db
 
-# Project runtime outputs
+# Legacy and local analysis outputs
 output/*
-!output/.gitkeep
-!output/*/
-output/.collector_cache/
-output/*/_pdf_*.json
-output/*/pdf_sections.json
-scripts/output/
-notebooks/output/
 
 # Local Turtle Agent runtime (SQLite, artifacts, uploaded source snapshots)
 .turtle-agent/
 web/node_modules/
 web/dist/
-
-# Local Tushare connectivity test (contains hardcoded token)
-scripts/test_tushare_http.py
 
 # Sensitive
 .env
@@ -57,10 +43,5 @@ scripts/test_tushare_http.py
 # Tushare cache
 tushare_data/
 
-# Video assets
-video/
-
-# Project
-claude-progress.txt
-CLAUDE.md
-feature_list.json
+# Local connectivity experiment; it may contain a personal token.
+scripts/test_tushare_http.py
