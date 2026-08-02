@@ -308,7 +308,7 @@ class AnalysisService:
         try:
             extraction = PdfStrategyExtraction.model_validate(build_provider(settings).generate_json(
                 system=PDF_EXTRACTION_SYSTEM_PROMPT, prompt=prompt,
-                schema=PdfStrategyExtraction.model_json_schema()))
+                schema=PdfStrategyExtraction.model_json_schema(), max_tokens=4_000))
         except Exception as exc:
             self.db.add_event(run_id, "warning", "pdf-extraction", f"年报附注精提取失败，保留页级证据：{exc}")
             return None
@@ -597,7 +597,7 @@ class AnalysisService:
                               "输出该维度的评级、完整摘要、关键发现、风险/反证与监控指标。\n\n" + base)
                     dimension = QualitativeDimension.model_validate(
                         provider.generate_json(system=system, prompt=prompt,
-                                               schema=QualitativeDimension.model_json_schema()))
+                                               schema=QualitativeDimension.model_json_schema(), max_tokens=5_000))
                     if dimension.key != key:
                         raise ValueError(f"模型返回了错误维度：预期 {key}，收到 {dimension.key}")
                     dimensions.append(dimension)
@@ -610,7 +610,7 @@ class AnalysisService:
                 narrative = _QualitativeNarrative.model_validate(provider.generate_json(
                     system=narrative_system,
                     prompt=f"Python 计算：{calculation_context}\nD1-D6 研究：{dimension_context}",
-                    schema=_QualitativeNarrative.model_json_schema()))
+                    schema=_QualitativeNarrative.model_json_schema(), max_tokens=4_000))
                 research = ResearchSynthesis(executive_summary=narrative.executive_summary, dimensions=dimensions,
                                              thesis=narrative.thesis, catalysts=narrative.catalysts,
                                              counter_thesis=narrative.counter_thesis,

@@ -35,7 +35,7 @@ def parse_model_json(content: str) -> dict[str, Any]:
 
 class ModelProvider(ABC):
     @abstractmethod
-    def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any], max_tokens: int | None = None) -> dict[str, Any]:
         raise NotImplementedError
 
 
@@ -43,14 +43,15 @@ class OpenAICompatibleProvider(ModelProvider):
     def __init__(self, api_base: str, api_key: str, model: str):
         self.api_base, self.api_key, self.model = api_base.rstrip("/"), api_key, model
 
-    def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any], max_tokens: int | None = None) -> dict[str, Any]:
         response = requests.post(
             f"{self.api_base}/chat/completions",
             headers={"Authorization": f"Bearer {self.api_key}"},
             json={"model": self.model, "temperature": 0,
                   "messages": [{"role": "system", "content": system},
                                {"role": "user", "content": f"{prompt}\n\nRequired JSON Schema:\n{json.dumps(schema)}"}],
-                  "response_format": {"type": "json_object"}}, timeout=90,
+                  "response_format": {"type": "json_object"},
+                  **({"max_tokens": max_tokens} if max_tokens else {})}, timeout=90,
         )
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]
@@ -78,7 +79,7 @@ class AnthropicProvider(ModelProvider):
         if api_base:
             self.session.trust_env = False
 
-    def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any], max_tokens: int | None = None) -> dict[str, Any]:
         headers = {"x-api-key": self.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
         # Claude Code gateways configured through ANTHROPIC_AUTH_TOKEN commonly
         # require Bearer auth as well as the native x-api-key header.  The
@@ -88,7 +89,7 @@ class AnthropicProvider(ModelProvider):
         response = self.session.post(
             self.api_url,
             headers=headers,
-            json={"model": self.model, "max_tokens": int(os.getenv("TURTLE_MODEL_MAX_TOKENS", "12000")), "temperature": 0, "system": system,
+            json={"model": self.model, "max_tokens": max_tokens or int(os.getenv("TURTLE_MODEL_MAX_TOKENS", "12000")), "temperature": 0, "system": system,
                   "messages": [{"role": "user", "content": f"{prompt}\n\nReturn JSON only matching: {json.dumps(schema)}"}]},
             timeout=int(os.getenv("TURTLE_MODEL_TIMEOUT_SECONDS", str(self.DEFAULT_TIMEOUT_SECONDS))),
         )
