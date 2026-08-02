@@ -51,6 +51,9 @@ class ArtifactStore:
     def complete_report_path(self, run_id: UUID | str) -> Path:
         return self.run_dir(run_id) / "turtle_analysis_report.md"
 
+    def model_report_path(self, run_id: UUID | str) -> Path:
+        return self.run_dir(run_id) / "model_generated_report.md"
+
     def validation_diagnostics_path(self, run_id: UUID | str) -> Path:
         return self.run_dir(run_id) / "validation_diagnostics.md"
 

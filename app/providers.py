@@ -38,6 +38,10 @@ class ModelProvider(ABC):
     def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any], max_tokens: int | None = None) -> dict[str, Any]:
         raise NotImplementedError
 
+    @abstractmethod
+    def generate_text(self, *, system: str, prompt: str, max_tokens: int | None = None) -> str:
+        raise NotImplementedError
+
 
 class OpenAICompatibleProvider(ModelProvider):
     def __init__(self, api_base: str, api_key: str, model: str):
@@ -56,6 +60,14 @@ class OpenAICompatibleProvider(ModelProvider):
         response.raise_for_status()
         content = response.json()["choices"][0]["message"]["content"]
         return parse_model_json(content)
+
+    def generate_text(self, *, system: str, prompt: str, max_tokens: int | None = None) -> str:
+        response = requests.post(f"{self.api_base}/chat/completions", headers={"Authorization": f"Bearer {self.api_key}"},
+                                 json={"model": self.model, "temperature": 0,
+                                       "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                                       **({"max_tokens": max_tokens} if max_tokens else {})}, timeout=120)
+        response.raise_for_status()
+        return response.json()["choices"][0]["message"]["content"]
 
 
 class DeepSeekProvider(OpenAICompatibleProvider):
@@ -86,6 +98,14 @@ class DeepSeekProvider(OpenAICompatibleProvider):
         )
         response.raise_for_status()
         return parse_model_json(response.json()["choices"][0]["message"]["content"])
+
+    def generate_text(self, *, system: str, prompt: str, max_tokens: int | None = None) -> str:
+        response = requests.post(f"{self.api_base}/chat/completions", headers={"Authorization": f"Bearer {self.api_key}"},
+                                 json={"model": self.model, "temperature": 0, "reasoning_effort": "high", "thinking": {"type": "enabled"},
+                                       "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                                       **({"max_tokens": max_tokens} if max_tokens else {})}, timeout=180)
+        response.raise_for_status()
+        return response.json()["choices"][0]["message"]["content"]
 
 
 class AnthropicProvider(ModelProvider):
@@ -125,6 +145,17 @@ class AnthropicProvider(ModelProvider):
         )
         response.raise_for_status()
         return parse_model_json(response.json()["content"][0]["text"])
+
+    def generate_text(self, *, system: str, prompt: str, max_tokens: int | None = None) -> str:
+        headers = {"x-api-key": self.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+        if self.api_url != self.OFFICIAL_MESSAGES_URL:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        response = self.session.post(self.api_url, headers=headers,
+                                     json={"model": self.model, "max_tokens": max_tokens or int(os.getenv("TURTLE_MODEL_MAX_TOKENS", "12000")),
+                                           "temperature": 0, "system": system, "messages": [{"role": "user", "content": prompt}]},
+                                     timeout=int(os.getenv("TURTLE_MODEL_TIMEOUT_SECONDS", str(self.DEFAULT_TIMEOUT_SECONDS))))
+        response.raise_for_status()
+        return response.json()["content"][0]["text"]
 
 
 def build_provider(settings: ProviderSettings, *, verifier: bool = False) -> ModelProvider:

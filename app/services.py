@@ -661,6 +661,7 @@ class AnalysisService:
         if self.db.list_evidence(run_id) and self.db.get_setting("model"):
             self.run_model_analysis(run_id)
         self.run_qualitative_research(run_id)
+        self.run_model_final_report(run_id)
         self.generate_draft_report(run_id)
         self.db.update_run(run_id, status="ready_for_review")
         self.db.add_event(run_id, "info", "workflow", "完整龟龟研究草稿已生成，等待人工确认。")
@@ -695,6 +696,53 @@ class AnalysisService:
             elif item.claim_id in known:
                 self.db.set_claim_status(item.claim_id, "rejected")
                 self.db.add_event(run_id, "warning", "verify", f"声明 {item.claim_id} 未获证据支持：{item.reason}")
+
+    def run_model_final_report(self, run_id: UUID | str) -> dict | None:
+        """Have the model write the original-style 0--7 report from typed inputs.
+
+        Markdown is intentional here: final narrative is not a control-plane
+        JSON payload.  Numeric inputs are precomputed and supplied verbatim;
+        headings are checked before the report may replace the compiled draft.
+        """
+        run = self._require_run(run_id)
+        raw_settings = self.db.get_setting("model")
+        stored = self.db.latest_turtle_snapshot(run_id)
+        if not raw_settings or not stored:
+            return None
+        snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
+        result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
+        qualitative = self.db.latest_research_output(run_id, "qualitative")
+        pdf = self.db.latest_research_output(run_id, "pdf_strategy_extraction")
+        payload = {
+            "company": {"name": snapshot.company_name, "code": run["stock_code"], "market": run["market"], "currency": snapshot.currency},
+            "financial_snapshot": snapshot.model_dump(mode="json"),
+            "python_calculations": result.to_dict(),
+            "pdf_strategy_data": json.loads(pdf["data_json"]) if pdf else {"status": "missing"},
+            "qualitative_research": json.loads(qualitative["data_json"]) if qualitative else fallback_synthesis().model_dump(mode="json"),
+        }
+        system = (
+            "你是龟龟投资策略总研究员。根据唯一给定的结构化资料，写一份完整中文 Markdown 投资研究报告。"
+            "必须严格使用资料中的数值，禁止自行计算、修改、补充任何数字或目标价；资料缺失则明确写存疑/待验证。"
+            "必须保留并依次输出：## 0. 执行摘要、## 1. 公司画像、## 2. 五年财务全景、## 3. 四因子分析、"
+            "## 4. 定性维度（D1–D6）、## 5. 估值结论与情景分析、## 6. 风险登记册、## 7. 投资建议、## 附录 A：数据校验与来源。"
+            "D1–D6、护城河、反方论点、催化剂和模型建议必须充分展开；报告是模型研究建议，待人工确认，非自动交易指令。"
+            "只输出 Markdown 正文，不要 JSON、代码围栏或解释。"
+        )
+        try:
+            text = build_provider(ProviderSettings.model_validate(raw_settings)).generate_text(
+                system=system, prompt=json.dumps(payload, ensure_ascii=False), max_tokens=8_000).strip()
+        except Exception as exc:
+            self.db.add_event(run_id, "warning", "model-report", f"模型完整报告生成失败，使用结构化编译草稿：{exc}")
+            return None
+        headings = ("## 0. 执行摘要", "## 4. 定性维度", "## 7. 投资建议")
+        if not all(item in text for item in headings):
+            self.db.add_event(run_id, "warning", "model-report", "模型报告缺少原版必需章节，未替换草稿。")
+            return None
+        row = self.db.add_research_output(run_id, kind="model_final_report", schema_version="1.0",
+                                          data={"markdown": text}, status="provisional")
+        self.artifacts.model_report_path(run_id).write_text(text + "\n", encoding="utf-8")
+        self.db.add_event(run_id, "info", "model-report", "模型已根据结构化数据生成原版 0–7 节完整报告草稿。")
+        return row
 
     @staticmethod
     def _evidence_context(evidence: list[dict], budget: int = 45_000) -> str:
@@ -785,7 +833,10 @@ class AnalysisService:
         qualitative_path = self.artifacts.qualitative_report_path(run_id)
         qualitative_path.write_text(render_qualitative_report(run, research) + "\n", encoding="utf-8")
         path = self.artifacts.draft_report_path(run_id)
-        if stored:
+        model_report = self.db.latest_research_output(run_id, "model_final_report")
+        if model_report:
+            report = json.loads(model_report["data_json"])["markdown"]
+        elif stored:
             snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
             result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
             report = render_complete_turtle_report(run, snapshot, result, research, self.db.list_sources(run_id), draft=True, reviews=self.db.list_reviews(run_id))
