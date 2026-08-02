@@ -29,6 +29,13 @@ def build_snapshot_data(facts: Iterable[dict]) -> dict:
         except ValueError:
             return default
 
+    def maybe_any(metrics: list[str], period: str, default=None):
+        for metric in metrics:
+            candidate = maybe(metric, period)
+            if candidate is not None:
+                return candidate
+        return default
+
     def latest_metric(metric: str) -> float | None:
         """Read a dated metric such as §14's treasury yield from the snapshot."""
         matches = [fact for fact in verified if f" | {metric} | " in fact["name"]]
@@ -65,6 +72,18 @@ def build_snapshot_data(facts: Iterable[dict]) -> dict:
         annual["dividend_cash_mm"] = dividend_cash
         annual["real_cash_revenue_mm"] = maybe("真实现金收入", year)
         annual["operating_cash_expense_mm"] = maybe("W 合计", year)
+        # Keep every original §17 component when Tushare provided it.  The
+        # deterministic engine can then show the full Step 3–8 calculation,
+        # rather than silently falling back to a short FCF approximation.
+        annual["accounts_receivable_change_mm"] = maybe_any(["T 应收变动", "应收变动"], year)
+        annual["contract_liability_change_mm"] = maybe_any(["U 合同负债变动", "合同负债变动"], year)
+        annual["asset_disposal_cash_mm"] = maybe_any(["V1 资产处置收回现金", "处置固定资产收回现金"], year, 0)
+        annual["investment_income_cash_mm"] = maybe_any(["V5 投资收益收到现金", "取得投资收益收到现金"], year, 0)
+        annual["government_subsidy_cash_mm"] = maybe_any(["V2 政府补助", "政府补助收到现金"], year, 0)
+        annual["insurance_compensation_cash_mm"] = maybe_any(["V3 保险赔款", "保险赔款"], year, 0)
+        annual["other_oneoff_cash_mm"] = maybe_any(["V4 其他一次性", "其他一次性现金流入"], year, 0)
+        annual["investment_outflow_mm"] = maybe_any(["X1 投资性购买", "投资性购买"], year, 0)
+        annual["implicit_required_spending_mm"] = maybe_any(["X2 隐性必要支出", "隐性必要支出"], year, 0)
     price = value("当前价格", "内容")
     market_cap_mm = value("总市值 (万元)", "内容") / 100
     risk_free_rate = latest_metric("10年期国债收益率 (%)") or latest_metric("美国10年期国债收益率 (%)")
@@ -80,6 +99,8 @@ def build_snapshot_data(facts: Iterable[dict]) -> dict:
         "market_cap_mm": market_cap_mm, "current_price": price, "total_shares_mm": market_cap_mm / price,
         "risk_free_rate_pct": risk_free_rate, "cash_mm": value("货币资金", "2025"),
         "short_investments_mm": maybe("交易性金融资产", "2025", 0), "interest_bearing_debt_mm": value("有息负债（百万元）", "2025"),
+        "restricted_cash_mm": maybe_any(["受限货币资金", "受限现金"], "2025", 0),
+        "parent_cash_mm": maybe_any(["母公司货币资金", "货币资金（母公司）"], "2025"),
         "historical_low_price": maybe("10年最低", "值"), "maintenance_capex_coefficient": 1.0,
         "latest_dividend_per_share": maybe("每股现金分红(税前)", "2025"),
         "annuals": annuals, "supporting_fact_ids": [fact["id"] for fact in verified], "data_quality_notes": notes,

@@ -115,10 +115,11 @@ def _calculation_trace(snapshot: TurtleSnapshot, result: TurtleResult, market: s
                     for item in annuals[:3] if item.dividend_cash_mm is not None and item.net_profit_mm > 0]
     residual_parts: list[str] = []
     for item in annuals[:2]:
-        if item.real_cash_revenue_mm is not None and item.operating_cash_expense_mm is not None:
+        row = next(row for row in result.annual_rows if row["year"] == item.year)
+        if row["real_cash_revenue_mm"] is not None and row["operating_cash_expense_mm"] is not None:
             residual_parts.append(
-                f"{item.year}: {_num(item.real_cash_revenue_mm)} − {_num(item.operating_cash_expense_mm)} − {_num(item.capex_mm)}"
-                f" − {_num(item.investment_outflow_mm)} − {_num(item.nonrecurring_cash_inflow_mm)} = {_num(next(row['residual_mm'] for row in result.annual_rows if row['year'] == item.year))}"
+                f"{item.year}: {_num(row['real_cash_revenue_mm'])} + {_num(row['retained_inflows_mm'])} − {_num(row['deducted_inflows_mm'])}"
+                f" − {_num(row['operating_cash_expense_mm'])} − {_num(item.capex_mm)} − {_num(row['investment_deduction_mm'])} = {_num(row['residual_mm'])}"
             )
         else:
             residual_parts.append(
@@ -130,7 +131,7 @@ def _calculation_trace(snapshot: TurtleSnapshot, result: TurtleResult, market: s
         "### 关键指标计算过程", "",
         f"1. **Owner Earnings** = 归母净利润 + D&A × (1 − 维持性 Capex 系数) = {_num(latest.net_profit_mm)} + {_num(latest.depreciation_amortization_mm)} × (1 − {_num(snapshot.maintenance_capex_coefficient)}) = **{_num(result.owner_earnings_mm)} 百万{snapshot.currency}**。",
         f"2. **M（支付率锚定）** = 最近三年支付率算术平均：{'；'.join(payout_parts) or '数据不足'} = **{_num(result.payout_anchor_pct)}%**。",
-        "3. **AA（真实可支配现金结余）**：" + "；".join(residual_parts) + f"；近两年平均 = **{_num(result.aa_mm)} 百万{snapshot.currency}**。",
+        "3. **AA（真实可支配现金结余）**：" + "；".join(residual_parts) + f"；{result.aa_basis} = **{_num(result.aa_mm)} 百万{snapshot.currency}**。",
         f"4. **R（粗算穿透回报）** = (({_num(latest.net_profit_mm)} × {_num(result.payout_anchor_pct)}% × (1 − {tax:.2f}%)) + {_num(result.canceling_buyback_mm)}) ÷ {_num(snapshot.market_cap_mm)} × 100 = **{_num(result.gross_return_pct)}%**。",
         f"5. **GG（精算穿透回报）** = (({_num(result.aa_mm)} × {_num(result.payout_anchor_pct)}% × (1 − {tax:.2f}%)) + {_num(result.canceling_buyback_mm)}) ÷ {_num(snapshot.market_cap_mm)} × 100 = **{_num(result.penetration_return_pct)}%**。",
         f"6. **II（策略门槛）** = {threshold_base}；Rf = {_num(snapshot.risk_free_rate_pct)}%，所以 II = **{_num(result.threshold_pct)}%**。",
@@ -144,6 +145,12 @@ def _calculation_trace(snapshot: TurtleSnapshot, result: TurtleResult, market: s
         )
         warning_text = f"；警告：{'；'.join(result.lambda_warnings)}" if result.lambda_warnings else ""
         lines.append(f"9. **经营杠杆 λ** = 最近三组 ΔSurplus ÷ ΔRevenue 的中位数：{pair_text}；λ = **{_num(result.operating_leverage_lambda, 4)}**；可靠性：**{result.lambda_reliability}**{warning_text}。")
+    reserve = result.cash_reserve_breakdown
+    lines.append(
+        f"10. **FF（可自由支配现金）** = 现金 {_num(reserve['cash_mm'])} + 短期投资 {_num(reserve['short_investments_mm'])}"
+        f" − 受限 {_num(reserve['restricted_cash_mm'])} − 专项 {_num(reserve['dedicated_cash_mm'])} − 上游障碍 {_num(reserve['upstream_barrier_mm'])}"
+        f" = **{_num(reserve['free_cash_mm'])} 百万{snapshot.currency}**。"
+    )
     lines.append("")
     return lines
 
@@ -229,6 +236,9 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
         f"- 管理层与治理：{research.by_key()['D4'].rating}{d4_status}。", "",
         "### 因子 2 — 盈利能力穿透", "", "| 变量 | 值 |", "| --- | ---: |",
         f"| Owner Earnings | {_num(result.owner_earnings_mm)} 百万{snapshot.currency} |",
+        f"| M（支付率锚定） | {_num(result.payout_anchor_pct)}% |",
+        f"| Q（股息税率） | {_num(result.dividend_tax_pct)}% |",
+        f"| O（注销型回购） | {_num(result.canceling_buyback_mm)} 百万{snapshot.currency} |",
         f"| 粗算穿透回报率 R | {_num(result.gross_return_pct)}% |",
         f"| 门槛 II | {_num(result.threshold_pct)}% |", "",
         "### 因子 3 — 现金结余质量", "",
@@ -236,6 +246,23 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
         f"- 精算穿透回报率 GG：{_num(result.penetration_return_pct)}%；外推可信度：{result.credibility}。", "",
     ])
     lines.extend(_calculation_trace(snapshot, result, run["market"], run.get("holding_channel")))
+    lines.extend([
+        "### 原版 Step 8–10 明细", "",
+        "| AA 口径 | 结果（百万） |", "| --- | ---: |",
+        f"| AA_2y | {_num(result.aa_variants['aa_2y'])} |",
+        f"| AA_all | {_num(result.aa_variants['aa_all'])} |",
+        f"| AA_excl | {_num(result.aa_variants['aa_excl'])} |", "",
+        "| 现金储备口径 | 结果（百万） |", "| --- | ---: |",
+        f"| 受限现金 | {_num(result.cash_reserve_breakdown['restricted_cash_mm'])} |",
+        f"| 专项用途资金 | {_num(result.cash_reserve_breakdown['dedicated_cash_mm'])} |",
+        f"| 现金上游障碍 | {_num(result.cash_reserve_breakdown['upstream_barrier_mm'])} |",
+        f"| FF 可自由支配现金 | {_num(result.cash_reserve_breakdown['free_cash_mm'])} |", "",
+    ])
+    if result.sensitivity_rows:
+        lines.extend(["#### 收入敏感性（λ）", "", "| 收入情景 | 预估结余 | GG | 相对 II |", "| --- | ---: | ---: | ---: |"])
+        for row in result.sensitivity_rows:
+            lines.append(f"| {row['revenue_multiplier']:.1f}× | {_num(row['surplus_mm'])} | {_num(row['penetration_return_pct'])}% | {_num(row['vs_threshold_pct'])} pct |")
+        lines.append("")
     lines.extend([
         "### 因子 4 — 估值与安全边际", "", "| 方法 | 每股价值/基准价 |", "| --- | ---: |",
     ])

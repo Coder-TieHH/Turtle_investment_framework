@@ -54,6 +54,10 @@ class ArtifactStore:
     def validation_diagnostics_path(self, run_id: UUID | str) -> Path:
         return self.run_dir(run_id) / "validation_diagnostics.md"
 
+    def pdf_strategy_data_pack_path(self, run_id: UUID | str) -> Path:
+        """Compatibility artifact for original Phase 2 PDF extraction."""
+        return self.run_dir(run_id) / "data_pack_report.md"
+
 
 def extract_pdf_evidence(db: Database, run_id: UUID | str, source_id: UUID | str, pdf_path: Path) -> int:
     """Extract page-local evidence. Empty/garbled pages are not treated as proof."""

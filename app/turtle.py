@@ -32,6 +32,17 @@ class TurtleAnnual(BaseModel):
     operating_cash_expense_mm: Optional[float] = Field(default=None, ge=0)
     investment_outflow_mm: float = Field(default=0, ge=0)
     nonrecurring_cash_inflow_mm: float = Field(default=0, ge=0)
+    # Original Phase 3 fields.  They remain optional because not every market
+    # exposes a parent-company statement or a full cash-flow breakdown.
+    accounts_receivable_change_mm: Optional[float] = None
+    contract_liability_change_mm: Optional[float] = None
+    asset_disposal_cash_mm: float = Field(default=0, ge=0)
+    investment_income_cash_mm: float = Field(default=0, ge=0)
+    government_subsidy_cash_mm: float = Field(default=0, ge=0)
+    insurance_compensation_cash_mm: float = Field(default=0, ge=0)
+    other_oneoff_cash_mm: float = Field(default=0, ge=0)
+    implicit_required_spending_mm: float = Field(default=0, ge=0)
+    parent_cash_mm: Optional[float] = Field(default=None, ge=0)
 
 
 class MoatAssessment(BaseModel):
@@ -79,6 +90,8 @@ class TurtleSnapshot(BaseModel):
     cash_mm: float = Field(default=0, ge=0)
     short_investments_mm: float = Field(default=0, ge=0)
     restricted_cash_mm: float = Field(default=0, ge=0)
+    dedicated_cash_mm: float = Field(default=0, ge=0)
+    parent_cash_mm: Optional[float] = Field(default=None, ge=0)
     interest_bearing_debt_mm: float = Field(default=0, ge=0)
     current_assets_mm: Optional[float] = Field(default=None, ge=0)
     total_liabilities_mm: Optional[float] = Field(default=None, ge=0)
@@ -94,6 +107,7 @@ class TurtleSnapshot(BaseModel):
     normalized_eps: Optional[float] = Field(default=None, gt=0)
     floor_dividend_per_share: Optional[float] = Field(default=None, ge=0)
     maintenance_capex_coefficient: float = Field(default=1.0, ge=0.5, le=2.0)
+    aa_selection: Literal["auto", "aa_2y", "aa_all", "aa_excl"] = "auto"
     annuals: list[TurtleAnnual] = Field(min_length=3, max_length=6)
     qualitative: TurtleQualitative = Field(default_factory=TurtleQualitative)
     moat: Optional[MoatAssessment] = None
@@ -150,6 +164,10 @@ class TurtleResult:
     lambda_pairs: list[dict]
     annual_rows: list[dict]
     valuation_rows: list[dict]
+    aa_variants: dict[str, float]
+    cash_reserve_breakdown: dict[str, float]
+    sensitivity_rows: list[dict]
+    quantitative_trace: list[dict]
     warnings: list[str]
 
     def to_dict(self) -> dict:
@@ -257,19 +275,49 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
     recent_cash_breakdown_complete = all(entry.real_cash_revenue_mm is not None and entry.operating_cash_expense_mm is not None for entry in annuals[:2])
     for entry in annuals:
         fcf = entry.operating_cash_flow_mm - entry.capex_mm
-        if entry.real_cash_revenue_mm is not None and entry.operating_cash_expense_mm is not None:
-            residual = (entry.real_cash_revenue_mm - entry.operating_cash_expense_mm - entry.capex_mm
-                        - entry.investment_outflow_mm - entry.nonrecurring_cash_inflow_mm)
-            basis = "真实现金收入－经营支出－资本开支－投资支出－一次性流入"
+        # Step 3: a supplied derived value has priority.  Otherwise replicate
+        # the legacy conservative convention: deduct AR increases and contract
+        # liability decreases; never add back a contract-liability increase.
+        real_cash_revenue = entry.real_cash_revenue_mm
+        if real_cash_revenue is None and entry.accounts_receivable_change_mm is not None and entry.contract_liability_change_mm is not None:
+            real_cash_revenue = entry.revenue_mm - max(0.0, entry.accounts_receivable_change_mm) - max(0.0, -entry.contract_liability_change_mm)
+        operating_cash_expense = entry.operating_cash_expense_mm
+        if real_cash_revenue is not None and operating_cash_expense is not None:
+            # Steps 4/6/8: V1/V5 are retainable cash inflows; subsidies,
+            # insurance and other one-offs are excluded.  ``nonrecurring`` is
+            # retained for compatibility with already stored snapshots.
+            retained_inflows = entry.asset_disposal_cash_mm + entry.investment_income_cash_mm
+            deducted_inflows = (entry.government_subsidy_cash_mm + entry.insurance_compensation_cash_mm
+                                 + entry.other_oneoff_cash_mm + entry.nonrecurring_cash_inflow_mm)
+            total_investment_deduction = entry.investment_outflow_mm + entry.implicit_required_spending_mm
+            residual = (real_cash_revenue + retained_inflows - deducted_inflows - operating_cash_expense
+                        - entry.capex_mm - total_investment_deduction)
+            basis = "真实现金收入+可保留V项−一次性V项−W−资本开支−投资/X项"
         else:
             residual, basis = fcf, "经营现金流－资本开支（缺少现金收入拆分，降级）"
         residuals.append(residual)
         annual_rows.append({"year": entry.year, "revenue_mm": entry.revenue_mm, "net_profit_mm": entry.net_profit_mm,
                             "ocf_mm": entry.operating_cash_flow_mm, "capex_mm": entry.capex_mm, "fcf_mm": fcf,
+                            "real_cash_revenue_mm": real_cash_revenue,
+                            "operating_cash_expense_mm": operating_cash_expense,
+                            "retained_inflows_mm": retained_inflows if real_cash_revenue is not None and operating_cash_expense is not None else 0,
+                            "deducted_inflows_mm": deducted_inflows if real_cash_revenue is not None and operating_cash_expense is not None else 0,
+                            "investment_deduction_mm": total_investment_deduction if real_cash_revenue is not None and operating_cash_expense is not None else 0,
                             "residual_mm": residual, "gross_margin_pct": entry.gross_margin_pct})
     if not recent_cash_breakdown_complete:
         warnings.append("AA 使用 FCF 降级计算；完整龟龟精算需补充真实现金收入与经营性现金支出。")
-    aa = statistics.mean(residuals[:2])
+    aa_variants = {
+        "aa_2y": statistics.mean(residuals[:2]),
+        "aa_all": statistics.mean(residuals),
+        "aa_excl": statistics.mean([value for value in residuals if value >= 0]) if any(value >= 0 for value in residuals) else statistics.mean(residuals),
+    }
+    if snapshot.aa_selection == "auto":
+        aa_key = "aa_2y"
+        if abs(aa_variants["aa_2y"] - aa_variants["aa_all"]) > max(abs(aa_variants["aa_all"]) * .30, 1):
+            warnings.append("AA_2y 与 AA_all 差异超过30%；默认仍使用近两年值，请人工核查是否存在非经常性高峰。")
+    else:
+        aa_key = snapshot.aa_selection
+    aa = aa_variants[aa_key]
 
     # Legacy §17.5: operating leverage is derived from the deterministic
     # cash-surplus series, not from a model judgement.  It deliberately uses
@@ -309,7 +357,16 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
     gross_return = ((latest.net_profit_mm * payout / 100 * (1 - tax / 100) + buyback) / snapshot.market_cap_mm * 100) if payout is not None else None
     penetration = ((aa * payout / 100 * (1 - tax / 100) + buyback) / snapshot.market_cap_mm * 100) if payout is not None else None
     margin = penetration - threshold if penetration is not None else None
-    free_cash = max(0, snapshot.cash_mm + snapshot.short_investments_mm - snapshot.restricted_cash_mm)
+    # Step 9: cash is only freely distributable after restricted, dedicated and
+    # upstream-barrier amounts have been removed.  Parent-company cash wins
+    # when it is disclosed; otherwise the consolidated-minus-parent difference
+    # is an explicit uncertainty rather than an assumed zero.
+    parent_cash = snapshot.parent_cash_mm if snapshot.parent_cash_mm is not None else latest.parent_cash_mm
+    upstream_barrier = max(0.0, snapshot.cash_mm - parent_cash) if parent_cash is not None else 0.0
+    if parent_cash is None:
+        warnings.append("母公司现金口径缺失，未量化现金上游障碍。")
+    free_cash = max(0, snapshot.cash_mm + snapshot.short_investments_mm - snapshot.restricted_cash_mm
+                    - snapshot.dedicated_cash_mm - upstream_barrier)
     net_cash = free_cash - snapshot.interest_bearing_debt_mm
     fcf_yield = annual_rows[0]["fcf_mm"] / snapshot.market_cap_mm * 100
     revenue_changes = [abs((annuals[i].revenue_mm - annuals[i + 1].revenue_mm) / annuals[i + 1].revenue_mm) for i in range(len(annuals) - 1) if annuals[i + 1].revenue_mm]
@@ -360,12 +417,41 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
     premium = (snapshot.current_price / floor - 1) * 100 if floor and floor > 0 else None
     valuation_rows = [{"method": method, "price": value} for method, value in floors]
     valuation_rows.extend({"method": method, "price": value} for method, value in [("DCF", dcf), ("DDM", ddm), ("PE Band", pe_band)] if value is not None)
-    aa_basis = "真实现金收入－经营支出－资本开支－投资支出－一次性流入" if recent_cash_breakdown_complete else "经营现金流－资本开支（缺少现金收入拆分，降级）"
+    sensitivity_rows: list[dict] = []
+    if operating_leverage is not None and penetration is not None and payout is not None:
+        latest_residual = annual_rows[0]["residual_mm"]
+        for multiplier in (1.0, .9, .8, .7):
+            delta_revenue = latest.revenue_mm * (multiplier - 1)
+            scenario_residual = latest_residual + operating_leverage * delta_revenue
+            scenario_return = ((scenario_residual * payout / 100 * (1 - tax / 100) + buyback)
+                               / snapshot.market_cap_mm * 100)
+            sensitivity_rows.append({"revenue_multiplier": multiplier, "revenue_mm": latest.revenue_mm * multiplier,
+                                     "surplus_mm": scenario_residual, "penetration_return_pct": scenario_return,
+                                     "vs_threshold_pct": scenario_return - threshold})
+    else:
+        warnings.append("λ或支付率缺失，无法生成收入下降情景的精算回报率。")
+    cash_reserve_breakdown = {
+        "cash_mm": snapshot.cash_mm,
+        "short_investments_mm": snapshot.short_investments_mm,
+        "restricted_cash_mm": snapshot.restricted_cash_mm,
+        "dedicated_cash_mm": snapshot.dedicated_cash_mm,
+        "upstream_barrier_mm": upstream_barrier,
+        "free_cash_mm": free_cash,
+    }
+    trace = [
+        {"step": "Step 1", "name": "Owner Earnings", "formula": "归母净利润 + D&A × (1-G)", "result_mm": owner_earnings},
+        {"step": "Step 8", "name": "AA", "formula": f"{aa_key} 的可支配现金结余均值", "result_mm": aa},
+        {"step": "Step 9", "name": "FF", "formula": "现金+短期投资−受限−专项−上游障碍", "result_mm": free_cash},
+        {"step": "Step 10", "name": "GG", "formula": "(AA×M×(1-Q)+O)/市值", "result_pct": penetration},
+    ]
+    aa_basis = (f"{aa_key}；" + ("真实现金收入+可保留V项−一次性V项−W−资本开支−投资/X项"
+                                 if recent_cash_breakdown_complete else "经营现金流－资本开支（缺少现金收入拆分，降级）"))
     return TurtleResult(TURTLE_RULE_VERSION, company_type, revenue_cagr, profit_cagr,
                         roe_avg, payout, buyback, tax, threshold, owner_earnings, aa, aa_basis, gross_return, penetration, adjusted_margin,
                         free_cash, net_cash, fcf_yield, credibility, trap, position, target, floor, premium, wacc, dcf, ddm, pe_band,
                         intrinsic, operating_leverage, lambda_reliability, lambda_warnings, lambda_pairs,
-                        annual_rows, valuation_rows, warnings)
+                        annual_rows, valuation_rows, aa_variants, cash_reserve_breakdown,
+                        sensitivity_rows, trace, warnings)
 
 
 def _number(value: float | None, decimals: int = 2) -> str:

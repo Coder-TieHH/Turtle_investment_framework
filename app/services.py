@@ -19,9 +19,13 @@ from app.database import Database
 from app.documents import ArtifactStore, create_ocr_derivative, extract_pdf_evidence, extract_web_evidence
 from app.evidence import is_whitelisted_url, verify_citation
 from app.gates import GateEvaluation, evaluate_gate
+from app.legacy_pipeline import (LEGACY_PIPELINE_SCHEMA_VERSION,
+                                 PDF_EXTRACTION_SYSTEM_PROMPT,
+                                 PdfStrategyExtraction,
+                                 render_pdf_strategy_data_pack)
 from app.providers import build_provider
 from app.official_search import discover_official_urls
-from app.research import (RESEARCH_SCHEMA_VERSION, ResearchItem, ResearchSynthesis,
+from app.research import (RESEARCH_SCHEMA_VERSION, ModelRecommendation, QualitativeDimension, ResearchItem, ResearchSynthesis,
                           fallback_synthesis, render_complete_turtle_report,
                           render_incomplete_turtle_report, render_qualitative_report)
 from app.schemas import Market, ProviderSettings
@@ -84,6 +88,15 @@ class _OfficialSearchTask(BaseModel):
 
 class _OfficialSearchPlan(BaseModel):
     tasks: list[_OfficialSearchTask] = Field(default_factory=list, max_length=4)
+
+
+class _QualitativeNarrative(BaseModel):
+    executive_summary: str = Field(min_length=1, max_length=2400)
+    thesis: str = Field(min_length=1, max_length=2400)
+    catalysts: list[ResearchItem] = Field(default_factory=list, max_length=8)
+    counter_thesis: list[ResearchItem] = Field(default_factory=list, max_length=8)
+    recommendation: ModelRecommendation
+    unresolved_items: list[str] = Field(default_factory=list, max_length=20)
 
 
 class AnalysisService:
@@ -261,6 +274,60 @@ class AnalysisService:
         self.db.update_run(run_id, status="ready_for_review")
         self.db.add_event(run_id, "info", "model", "模型阶段结束；仅通过复核的声明可供人工确认。")
         self.refresh_gate(run_id)
+
+    def run_pdf_strategy_extraction(self, run_id: UUID | str) -> dict | None:
+        """Restore original Phase 2's targeted annual-report extraction task.
+
+        Generic page evidence is deliberately not treated as the final PDF data
+        pack.  A model converts it into the six original targets and must cite
+        every extracted value.  Failures remain visible and never block the
+        rest of the report from being generated as a draft.
+        """
+        self._require_run(run_id)
+        source_kind = {item["id"]: item["kind"] for item in self.db.list_sources(run_id)}
+        evidence = [item for item in self.db.list_evidence(run_id)
+                    if source_kind.get(item["source_id"]) == "filing"]
+        raw_settings = self.db.get_setting("model")
+        if not evidence:
+            self.db.add_event(run_id, "warning", "pdf-extraction", "未找到年报 PDF 证据，跳过 P2/P3/P4/P6/P13/SUB 精提取。")
+            return None
+        if not raw_settings:
+            self.db.add_event(run_id, "warning", "pdf-extraction", "未配置模型，无法执行年报附注精提取；将保留通用页级证据。")
+            return None
+        settings = ProviderSettings.model_validate(raw_settings)
+        prompt = (
+            "以下是年报 PDF 的页级文本证据。请按 P2/P3/P4/P6/P13/SUB 提取。"
+            "缺少的章节必须显式标为 missing，不要从其他章节推断。\n\n"
+            + self._evidence_context(evidence)
+        )
+        try:
+            extraction = PdfStrategyExtraction.model_validate(build_provider(settings).generate_json(
+                system=PDF_EXTRACTION_SYSTEM_PROMPT, prompt=prompt,
+                schema=PdfStrategyExtraction.model_json_schema()))
+        except Exception as exc:
+            self.db.add_event(run_id, "warning", "pdf-extraction", f"年报附注精提取失败，保留页级证据：{exc}")
+            return None
+
+        known_ids = {item["id"] for item in evidence}
+        for section in extraction.sections:
+            valid_values = []
+            for value in section.values:
+                if value.evidence_id not in known_ids:
+                    section.warnings.append(f"已丢弃引用未知证据的字段：{value.label}")
+                    continue
+                block = next(item for item in evidence if item["id"] == value.evidence_id)
+                if value.quote not in block["text"]:
+                    value.status = "provisional"
+                    value.note = "引用原文未在指定证据块中逐字匹配。"
+                valid_values.append(value)
+            section.values = valid_values
+        row = self.db.add_research_output(run_id, kind="pdf_strategy_extraction",
+                                          schema_version=LEGACY_PIPELINE_SCHEMA_VERSION,
+                                          data=extraction.model_dump(mode="json"), status="provisional")
+        path = self.artifacts.pdf_strategy_data_pack_path(run_id)
+        path.write_text(render_pdf_strategy_data_pack(extraction) + "\n", encoding="utf-8")
+        self.db.add_event(run_id, "info", "pdf-extraction", "已生成原版 P2/P3/P4/P6/P13/SUB 年报附注策略数据包。")
+        return {**row, "report_path": str(path)}
 
     def _unresolved_research_needs(self, run_id: UUID | str) -> list[str]:
         """Create a bounded, auditable brief for official-source discovery."""
@@ -474,7 +541,12 @@ class AnalysisService:
         return research
 
     def run_qualitative_research(self, run_id: UUID | str) -> dict:
-        """Generate D1--D6 and advice. A failed model creates a visible draft, not a dead end."""
+        """Restore the original D1--D6 specialist workflow.
+
+        Each dimension has its own bounded extraction request.  This replaces
+        the old long-prompt coordinator while avoiding the previous shortcut
+        of compressing six independent research jobs into a tiny summary.
+        """
         run = self._require_run(run_id)
         evidence = self.db.list_evidence(run_id)
         stored = self.db.latest_turtle_snapshot(run_id)
@@ -489,22 +561,53 @@ class AnalysisService:
         raw_settings = self.db.get_setting("model")
         if evidence and raw_settings:
             settings = ProviderSettings.model_validate(raw_settings)
-            system = (
-                "你是龟龟投资策略基本面研究员，只返回 JSON，不执行工具。必须完整输出 D1-D6：商业模式、护城河、外部环境、治理、MD&A、控股结构。"
-                "结论仅可引用给定 evidence_id、fact_id 或 calculation_keys；未知信息标记 missing/provisional。"
-                "无论策略否决或数据不足，都必须给出模型研究建议、下一步、观察条件、风险边界和与策略的分歧。"
-                "不得创造财务数字、目标价或仓位；数值只能用 calculation_keys 引用。"
-                "为适配本地网关：executive_summary 不超过180字，thesis 不超过220字；每个维度 summary 不超过180字、最多2条 findings、1条 risks、2条 monitoring；"
-                "每条 statement 不超过100字；recommendation 的 conclusion 不超过160字、每个列表最多3项。输出紧凑 JSON，总长度必须小于8000个中文字符。"
+            dimension_jobs = {
+                "D1": ("商业模式与资本特征", "收入来源、客户和渠道、单位经济性、资本轻重、营运资本、收款模式及资本开支约束。"),
+                "D2": ("竞争优势与护城河", "Greenwald 框架：供给侧/需求侧/规模经济/转换成本/网络效应/无形资产；列出竞争对手、反证和可持续性。"),
+                "D3": ("外部环境与周期", "行业格局、监管、周期位置、原材料或需求变量、市场份额与未来需跟踪的外部条件。"),
+                "D4": ("管理层与公司治理", "资本配置、分红和回购、激励、关联交易、股东行为、违规/治理风险及可核验承诺。"),
+                "D5": ("MD&A 与经营变化", "管理层解释、收入利润现金流变动、会计政策、风险因素、指引兑现度与报表之间的矛盾。"),
+                "D6": ("控股结构分析", "子公司/参股公司、少数股东、现金上游、资产注入、控股折价与不适用情形。"),
+            }
+            base = (
+                f"标的：{run['stock_code']}，市场：{run['market']}。\nPython 计算键和值：{calculation_context}\n\n"
+                f"可用证据：\n{self._evidence_context(evidence)}"
             )
-            prompt = f"标的：{run['stock_code']}，市场：{run['market']}。\nPython 计算键和值：{calculation_context}\n\n证据：\n{self._evidence_context(evidence)}"
             try:
-                research = ResearchSynthesis.model_validate(build_provider(settings).generate_json(system=system, prompt=prompt, schema=ResearchSynthesis.model_json_schema()))
-                if {item.key for item in research.dimensions} != {"D1", "D2", "D3", "D4", "D5", "D6"}:
-                    raise ValueError("D1-D6 必须各出现一次")
+                provider = build_provider(settings)
+                dimensions = []
+                for key, (title, scope) in dimension_jobs.items():
+                    system = (
+                        "你是龟龟投资策略的专项基本面研究员，只返回一个 JSON QualitativeDimension。"
+                        "不执行工具、不联网、不创造财务数值、目标价或仓位。每一项事实或判断都必须引用 evidence_id、fact_id 或 calculation_keys；"
+                        "证据不足时标记 provisional/missing，并给出反证条件。研究要完整，不要为了简短而省略关键维度。"
+                    )
+                    prompt = (f"请只研究 {key}《{title}》。重点范围：{scope}\n"
+                              "输出该维度的评级、完整摘要、关键发现、风险/反证与监控指标。\n\n" + base)
+                    dimension = QualitativeDimension.model_validate(
+                        provider.generate_json(system=system, prompt=prompt,
+                                               schema=QualitativeDimension.model_json_schema()))
+                    if dimension.key != key:
+                        raise ValueError(f"模型返回了错误维度：预期 {key}，收到 {dimension.key}")
+                    dimensions.append(dimension)
+                narrative_system = (
+                    "你是龟龟投资策略的总研究员，只返回 JSON。根据已完成的 D1-D6 与 Python 计算，写执行摘要、综合论点、催化剂、反方论点和模型研究建议。"
+                    "无论龟龟策略是否否决、数据是否不足，都要给出观察/规避/等待验证建议、下一步和风险边界。"
+                    "不得创造财务数值、目标价或仓位；每条依据必须引用现有 evidence_id、fact_id 或 calculation_keys。"
+                )
+                dimension_context = json.dumps([item.model_dump(mode="json") for item in dimensions], ensure_ascii=False)
+                narrative = _QualitativeNarrative.model_validate(provider.generate_json(
+                    system=narrative_system,
+                    prompt=f"Python 计算：{calculation_context}\nD1-D6 研究：{dimension_context}",
+                    schema=_QualitativeNarrative.model_json_schema()))
+                research = ResearchSynthesis(executive_summary=narrative.executive_summary, dimensions=dimensions,
+                                             thesis=narrative.thesis, catalysts=narrative.catalysts,
+                                             counter_thesis=narrative.counter_thesis,
+                                             recommendation=narrative.recommendation,
+                                             unresolved_items=narrative.unresolved_items)
                 research = self._validate_research_references(run_id, research)
                 status = "provisional" if any(item.status != "confirmed" for item in research.dimensions) else "confirmed"
-                self.db.add_event(run_id, "info", "research", "主模型已完成 D1-D6、护城河和模型研究建议。")
+                self.db.add_event(run_id, "info", "research", "主模型已按原版职责完成六个 D1-D6 专项研究及综合建议。")
             except Exception as exc:
                 self.db.add_event(run_id, "warning", "research", f"六维模型研究失败；输出待验证草稿：{exc}")
                 # A temporary gateway/JSON failure must not erase the last
@@ -538,6 +641,9 @@ class AnalysisService:
                 self.build_tushare_snapshot(run_id)
             except Exception as exc:
                 self.db.add_event(run_id, "warning", "turtle", f"尚不能建立完整数值快照：{exc}")
+        # Original Phase 2: annual-report pages are first transformed into
+        # strategy fields P2/P3/P4/P6/P13/SUB, then used by later analysis.
+        self.run_pdf_strategy_extraction(run_id)
         # Missing data can now trigger a model-planned, code-controlled lookup
         # of official sources before extraction and the D1--D6 research pass.
         self.run_official_research(run_id)

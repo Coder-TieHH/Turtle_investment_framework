@@ -8,6 +8,7 @@ the normal pipeline.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, unquote, urlparse
@@ -62,13 +63,24 @@ def discover_official_urls(query: str, market: str, domain: str, *, limit: int =
     checked against the product's source whitelist before it can be fetched or
     saved.  Passing ``get`` makes the security boundary easy to regression test.
     """
+    clients = [get] if get is not None else []
     if get is None:
-        # The desktop proxy used by some model gateways rejects ordinary web
-        # requests.  Discovery is public-source access and must not inherit a
-        # gateway-only proxy setting.
-        session = requests.Session()
-        session.trust_env = False
-        get = session.get
+        # A VPN may be a system proxy (where direct requests fail), a TUN
+        # interface (where both work), or a gateway-only proxy (where system
+        # proxy requests fail).  Try the configured system route first and
+        # then a direct route by default.  The environment override makes the
+        # route reproducible when diagnosing a local network issue.
+        mode = os.getenv("TURTLE_WEB_PROXY_MODE", "auto").lower()
+        if mode not in {"auto", "system", "direct"}:
+            raise ValueError("TURTLE_WEB_PROXY_MODE must be auto, system or direct")
+        if mode in {"auto", "system"}:
+            system = requests.Session()
+            system.trust_env = True
+            clients.append(system.get)
+        if mode in {"auto", "direct"}:
+            direct = requests.Session()
+            direct.trust_env = False
+            clients.append(direct.get)
     lookup = f"site:{domain} {query}"[:500]
     sources = [
         ("https://html.duckduckgo.com/html/", {"q": lookup}),
@@ -79,36 +91,37 @@ def discover_official_urls(query: str, market: str, domain: str, *, limit: int =
     ]
     last_error: requests.RequestException | None = None
     response_received = False
-    for source_url, params in sources:
-        try:
-            response = get(source_url, params=params, timeout=20,
-                           headers={"User-Agent": "Mozilla/5.0 Turtle-Investment-Agent/0.2"})
-            response.raise_for_status()
-        except requests.RequestException as exc:
-            last_error = exc
-            continue
-        response_received = True
-        parser = _ResultParser()
-        parser.feed(response.text)
-        found: list[SearchHit] = []
-        seen: set[str] = set()
-        for href, title in parser.links:
-            url = _destination(href)
-            if url in seen or not url.startswith(("https://", "http://")):
+    for client in clients:
+        for source_url, params in sources:
+            try:
+                response = client(source_url, params=params, timeout=20,
+                                  headers={"User-Agent": "Mozilla/5.0 Turtle-Investment-Agent/0.2"})
+                response.raise_for_status()
+            except requests.RequestException as exc:
+                last_error = exc
                 continue
-            if not is_whitelisted_url(market, url).ok:
-                continue
-            # The plan may only ask for its selected official domain, not any
-            # neighbouring allowlisted host returned by the search engine.
-            host = (urlparse(url).hostname or "").lower()
-            if host != domain.lower() and not host.endswith("." + domain.lower()):
-                continue
-            seen.add(url)
-            found.append(SearchHit(url=url, title=title or "模型检索到的官方资料"))
-            if len(found) >= limit:
-                break
-        if found:
-            return found
+            response_received = True
+            parser = _ResultParser()
+            parser.feed(response.text)
+            found: list[SearchHit] = []
+            seen: set[str] = set()
+            for href, title in parser.links:
+                url = _destination(href)
+                if url in seen or not url.startswith(("https://", "http://")):
+                    continue
+                if not is_whitelisted_url(market, url).ok:
+                    continue
+                # The plan may only ask for its selected official domain, not any
+                # neighbouring allowlisted host returned by the search engine.
+                host = (urlparse(url).hostname or "").lower()
+                if host != domain.lower() and not host.endswith("." + domain.lower()):
+                    continue
+                seen.add(url)
+                found.append(SearchHit(url=url, title=title or "模型检索到的官方资料"))
+                if len(found) >= limit:
+                    break
+            if found:
+                return found
     if response_received:
         return []
     if last_error:
