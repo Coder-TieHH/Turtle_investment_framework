@@ -283,7 +283,8 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
     # provenance; it never replaces it with template prose or numbers.
     for dimension in research.dimensions:
         status = "" if dimension.status == "confirmed" else f"（{_status(dimension.status)}）"
-        lines.extend(["", f"### {dimension.key}. {dimension.title}{status}", "", dimension.summary, ""])
+        heading = "### 企业护城河判断" if dimension.key == "D2" else f"### {dimension.key}. {dimension.title}{status}"
+        lines.extend(["", heading, "", dimension.summary, ""])
         if dimension.findings:
             lines.extend(["#### 模型关键判断", ""] + [_item_line(item) for item in dimension.findings] + [""])
         if dimension.risks:
