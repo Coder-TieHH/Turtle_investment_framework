@@ -34,6 +34,12 @@ from app.tushare_import import parse_tushare_markdown
 from app.tushare_snapshot import build_snapshot_data
 
 
+# DeepSeek V4 Flash/Pro currently advertise 384K maximum completion tokens.
+# Keep this provider-specific: other compatible APIs may enforce a smaller
+# documented maximum and should not inherit a DeepSeek-only value.
+DEEPSEEK_V4_MAX_OUTPUT_TOKENS = 384_000
+
+
 def detect_market(code: str) -> Market:
     code = code.upper()
     if code.endswith(".HK") or re.fullmatch(r"\d{1,5}", code):
@@ -774,6 +780,9 @@ class AnalysisService:
         stored = self.db.latest_turtle_snapshot(run_id)
         if not raw_settings or not stored:
             return None
+        settings = ProviderSettings.model_validate(raw_settings)
+        report_max_tokens = (DEEPSEEK_V4_MAX_OUTPUT_TOKENS if settings.provider == "deepseek"
+                             and settings.primary_model.startswith("deepseek-v4") else 8_000)
         snapshot = TurtleSnapshot.model_validate(json.loads(stored["data_json"]))
         result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
         qualitative = self.db.latest_research_output(run_id, "qualitative")
@@ -794,8 +803,8 @@ class AnalysisService:
             "只输出 Markdown 正文，不要 JSON、代码围栏或解释。"
         )
         try:
-            text = build_provider(ProviderSettings.model_validate(raw_settings)).generate_text(
-                system=system, prompt=json.dumps(payload, ensure_ascii=False), max_tokens=8_000).strip()
+            text = build_provider(settings).generate_text(
+                system=system, prompt=json.dumps(payload, ensure_ascii=False), max_tokens=report_max_tokens).strip()
         except Exception as exc:
             self.db.add_event(run_id, "warning", "model-report", f"模型完整报告生成失败，使用结构化编译草稿：{exc}")
             return None
@@ -822,12 +831,12 @@ class AnalysisService:
                 self.db.add_event(run_id, "warning", "model-report", "模型报告缺少章节；已保留上一版有正文的模型报告并继续补全尾部。")
             else:
                 try:
-                    text = build_provider(ProviderSettings.model_validate(raw_settings)).generate_text(
+                    text = build_provider(settings).generate_text(
                         system=("你是 Markdown 报告编辑器。只重排给定报告，不增加、删除或改写任何事实、数字、判断和建议。"
                                 "必须精确输出这些二级标题：## 0. 执行摘要、## 1. 公司画像、## 2. 五年财务全景、"
                                 "## 3. 四因子分析、## 4. 定性维度（D1–D6）、## 5. 估值结论与情景分析、"
                                 "## 6. 风险登记册、## 7. 投资建议、## 附录 A：数据校验与来源。只输出 Markdown。"),
-                        prompt=text, max_tokens=8_000).strip()
+                        prompt=text, max_tokens=report_max_tokens).strip()
                 except Exception as exc:
                     self.db.add_event(run_id, "warning", "model-report", f"模型报告格式修订失败，未替换草稿：{exc}")
                     return None
@@ -847,14 +856,14 @@ class AnalysisService:
         }
         tail_replaced = False
         try:
-            tail_data = build_provider(ProviderSettings.model_validate(raw_settings)).generate_json(
+            tail_data = build_provider(settings).generate_json(
                 system=("你是龟龟投资策略总研究员。只根据给定结构化资料填写报告尾部内容，禁止新造数字、目标价或仓位。"
                         "数值只能转述 Python 计算；数据不足时必须说明存疑、验证条件和暂定判断。"
                         "风险须分高/中/低；投资建议须并列龟龟信号和模型建议。返回 JSON。"),
                 prompt=json.dumps(compact_tail, ensure_ascii=False),
                 schema={"type": "object", "required": ["valuation", "risks", "recommendation", "appendix"],
                         "properties": {key: {"type": "string", "minLength": 30} for key in
-                                       ("valuation", "risks", "recommendation", "appendix")}}, max_tokens=5_500)
+                                       ("valuation", "risks", "recommendation", "appendix")}}, max_tokens=report_max_tokens)
             tail = "\n\n".join((
                 "## 5. 估值结论与情景分析\n\n" + tail_data["valuation"].strip(),
                 "## 6. 风险登记册\n\n" + tail_data["risks"].strip(),
