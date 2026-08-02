@@ -775,6 +775,7 @@ class AnalysisService:
                         for item in self.db.list_sources(run_id)],
             "data_quality_notes": snapshot.data_quality_notes,
         }
+        tail_replaced = False
         try:
             tail_data = build_provider(ProviderSettings.model_validate(raw_settings)).generate_json(
                 system=("你是龟龟投资策略总研究员。只根据给定结构化资料填写报告尾部内容，禁止新造数字、目标价或仓位。"
@@ -793,10 +794,29 @@ class AnalysisService:
             marker = "## 5. 估值结论与情景分析"
             if marker in text:
                 text = text[:text.index(marker)].rstrip() + "\n\n" + tail
+                tail_replaced = True
             else:
                 self.db.add_event(run_id, "warning", "model-report", "模型正文缺少估值章节，未覆盖报告尾部。")
         except Exception as exc:
             self.db.add_event(run_id, "warning", "model-report", f"模型报告尾部补全失败，保留原始模型正文：{exc}")
+        if not tail_replaced:
+            # The six-dimensional analysis and recommendation have already
+            # been model-produced and schema-validated.  If a provider fails
+            # the *presentation-only* tail call, compile those same model
+            # conclusions with deterministic calculation rows instead of
+            # publishing blank report sections.
+            fallback = render_complete_turtle_report(
+                run,
+                snapshot,
+                result,
+                ResearchSynthesis.model_validate(payload["qualitative_research"]),
+                self.db.list_sources(run_id),
+                self.db.list_reviews(run_id),
+            )
+            marker = "## 5. 估值结论与情景分析"
+            if marker in text and marker in fallback:
+                text = text[:text.index(marker)].rstrip() + "\n\n" + fallback[fallback.index(marker):].strip()
+                self.db.add_event(run_id, "warning", "model-report", "模型尾部格式异常；已由已验证的模型六维结论和 Python 计算补全第 5–7 节及附录。")
         row = self.db.add_research_output(run_id, kind="model_final_report", schema_version="1.0",
                                           data={"markdown": text}, status="provisional")
         self.artifacts.model_report_path(run_id).write_text(text + "\n", encoding="utf-8")
