@@ -352,6 +352,34 @@ class AnalysisService:
         # Stable order makes the plan and its audit trail reproducible.
         return list(dict.fromkeys(item for item in needs if item))[:10]
 
+    def _post_research_followup_needs(self, run_id: UUID | str) -> list[str]:
+        """Turn model-produced verification to-dos into a bounded next loop.
+
+        The model does not get browser authority.  Its first-pass research is
+        instead treated as a work queue: this method supplies that queue to the
+        existing allowlisted-search executor, which snapshots any retrieved
+        primary source before another analysis pass may use it.
+        """
+        needs = self._unresolved_research_needs(run_id)
+        qualitative = self.db.latest_research_output(run_id, "qualitative")
+        if qualitative:
+            research = ResearchSynthesis.model_validate(json.loads(qualitative["data_json"]))
+            needs.extend(research.unresolved_items)
+            needs.extend(research.recommendation.next_steps)
+            needs.extend(research.recommendation.observation_conditions)
+            for dimension in research.dimensions:
+                if dimension.status != "confirmed":
+                    needs.append(f"补充并复核 {dimension.key}《{dimension.title}》的存疑证据")
+                needs.extend(item.statement for item in dimension.risks if item.status != "confirmed")
+        pdf = self.db.latest_research_output(run_id, "pdf_strategy_extraction")
+        if pdf:
+            extraction = PdfStrategyExtraction.model_validate(json.loads(pdf["data_json"]))
+            needs.extend(extraction.unresolved_items)
+            for section in extraction.sections:
+                if section.status != "available":
+                    needs.append(f"补充年报附注 {section.key}《{section.title}》")
+        return list(dict.fromkeys(item.strip() for item in needs if item and item.strip()))[:16]
+
     def _required_official_search_tasks(self, run_id: UUID | str) -> list[_OfficialSearchTask]:
         """Non-negotiable fallback lookups for gaps Tushare cannot answer.
 
@@ -401,7 +429,8 @@ class AnalysisService:
         tasks.append(_OfficialSearchTask(question=question, query=query, target_domain=domain, source_kind="official_statistics"))
         return tasks
 
-    def run_official_research(self, run_id: UUID | str) -> dict[str, int]:
+    def run_official_research(self, run_id: UUID | str, *, needs: list[str] | None = None,
+                              phase: str = "research-search") -> dict[str, int]:
         """Let the model request missing information through a controlled search loop.
 
         Search-result pages are not used as evidence.  The model only proposes
@@ -412,9 +441,9 @@ class AnalysisService:
         run = self._require_run(run_id)
         raw_settings = self.db.get_setting("model")
         if not raw_settings:
-            self.db.add_event(run_id, "warning", "research-search", "未配置模型，跳过存疑项的官方资料检索。")
+            self.db.add_event(run_id, "warning", phase, "未配置模型，跳过存疑项的官方资料检索。")
             return {"planned": 0, "discovered": 0, "captured": 0}
-        needs = self._unresolved_research_needs(run_id)
+        needs = needs if needs is not None else self._unresolved_research_needs(run_id)
         if not needs:
             return {"planned": 0, "discovered": 0, "captured": 0}
         settings = ProviderSettings.model_validate(raw_settings)
@@ -435,7 +464,7 @@ class AnalysisService:
             plan = _OfficialSearchPlan.model_validate(build_provider(settings).generate_json(
                 system=system, prompt=prompt, schema=_OfficialSearchPlan.model_json_schema()))
         except Exception as exc:
-            self.db.add_event(run_id, "warning", "research-search", f"模型未能生成官方资料检索计划：{exc}")
+            self.db.add_event(run_id, "warning", phase, f"模型未能生成官方资料检索计划：{exc}")
             # Do not silently leave Rf or a disclosed buyback purpose as an
             # assumption merely because the planning call timed out.
             plan = _OfficialSearchPlan()
@@ -451,12 +480,12 @@ class AnalysisService:
         discovered = captured = 0
         for task in plan.tasks:
             if task.target_domain not in allowed_domains:
-                self.db.add_event(run_id, "warning", "research-search", f"丢弃非白名单检索域名：{task.target_domain}")
+                self.db.add_event(run_id, "warning", phase, f"丢弃非白名单检索域名：{task.target_domain}")
                 continue
             try:
                 hits = discover_official_urls(task.query, run["market"], task.target_domain, get=session.get)
             except requests.RequestException as exc:
-                self.db.add_event(run_id, "warning", "research-search", f"官方资料检索失败（{task.question}）：{exc}")
+                self.db.add_event(run_id, "warning", phase, f"官方资料检索失败（{task.question}）：{exc}")
                 continue
             discovered += len(hits)
             for hit in hits:
@@ -477,10 +506,40 @@ class AnalysisService:
                     existing_urls.add(hit.url)
                     captured += 1
                 except (requests.RequestException, ValueError) as exc:
-                    self.db.add_event(run_id, "warning", "research-search", f"官方资料快照失败（{hit.url}）：{exc}")
-        self.db.add_event(run_id, "info", "research-search",
+                    self.db.add_event(run_id, "warning", phase, f"官方资料快照失败（{hit.url}）：{exc}")
+        self.db.add_research_output(run_id, kind="official_search_plan", schema_version="1.0",
+                                    data={"phase": phase, "needs": needs,
+                                          "tasks": [item.model_dump(mode="json") for item in plan.tasks],
+                                          "discovered": discovered, "captured": captured}, status="provisional")
+        self.db.add_event(run_id, "info", phase,
                           f"存疑项官方资料检索完成：计划 {len(plan.tasks)} 项，发现 {discovered} 条，保存 {captured} 份快照。")
         return {"planned": len(plan.tasks), "discovered": discovered, "captured": captured}
+
+    def run_model_followups(self, run_id: UUID | str) -> dict[str, int]:
+        """Execute one evidence-backed follow-up round after first-pass research.
+
+        This is intentionally one round per user action/run.  It avoids an
+        unbounded agent loop while allowing the model's own outstanding items
+        to trigger further official-source collection and a fresh D1--D6 pass.
+        """
+        needs = self._post_research_followup_needs(run_id)
+        if not needs:
+            self.db.add_event(run_id, "info", "followup", "首轮研究未产生需要补证的待办事项。")
+            return {"planned": 0, "discovered": 0, "captured": 0}
+        self.db.add_event(run_id, "info", "followup", f"开始处理模型首轮研究提出的 {len(needs)} 项核实待办。")
+        outcome = self.run_official_research(run_id, needs=needs, phase="followup-search")
+        if outcome["captured"]:
+            # New snapshots are evidence, not conclusions.  Re-extract and
+            # re-run the constrained model passes so the final report can say
+            # which to-dos were actually resolved.
+            self.run_pdf_strategy_extraction(run_id)
+            if self.db.list_evidence(run_id) and self.db.get_setting("model"):
+                self.run_model_analysis(run_id)
+            self.run_qualitative_research(run_id)
+            self.db.add_event(run_id, "info", "followup", "已纳入补充官方资料并完成第二轮六维研究。")
+        else:
+            self.db.add_event(run_id, "warning", "followup", "待办检索未取得可保存的官方资料；报告将保留待验证标识。")
+        return outcome
 
     def collect_tushare_data(self, run_id: UUID | str) -> dict:
         """Run the existing collector into this run's immutable artifact store."""
@@ -661,6 +720,11 @@ class AnalysisService:
         if self.db.list_evidence(run_id) and self.db.get_setting("model"):
             self.run_model_analysis(run_id)
         self.run_qualitative_research(run_id)
+        # A first-pass report is allowed to create research to-dos.  Resolve
+        # them through one controlled official-source loop before narrative
+        # publication, then retain unresolved items visibly if nothing can be
+        # verified.
+        self.run_model_followups(run_id)
         self.run_model_final_report(run_id)
         self.generate_draft_report(run_id)
         self.db.update_run(run_id, status="ready_for_review")

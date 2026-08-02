@@ -238,6 +238,14 @@ def research_official_sources(run_id: UUID, request: Request, background_tasks: 
     return {"status": "queued", "message": "模型将仅检索白名单中的官方资料，并保存本地快照供后续复核。"}
 
 
+@app.post("/api/analyses/{run_id}/research/followups", status_code=202)
+def run_research_followups(run_id: UUID, request: Request, background_tasks: BackgroundTasks) -> dict:
+    """Resolve the first-pass model's verification to-dos in one safe loop."""
+    get_run_or_404(db(request), run_id)
+    background_tasks.add_task(service(request).run_model_followups, run_id)
+    return {"status": "queued", "message": "将根据首轮模型研究的待办补充官方资料，并重新执行受限研究。"}
+
+
 @app.get("/api/analyses/{run_id}/qualitative-report")
 def download_qualitative_report(run_id: UUID, request: Request):
     get_run_or_404(db(request), run_id)
