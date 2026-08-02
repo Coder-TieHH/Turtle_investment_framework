@@ -220,6 +220,7 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
         f"| 龟龟策略信号 | **{result.position_advice}** |",
         f"| 模型研究建议 | **{rec.action}**（{_status(rec.status)}，{rec.confidence}） |",
         f"| 人工最终决定 | **{review_status}** |", "",
+        "### 模型执行摘要（待人工确认）", "", research.executive_summary, "",
         f"> **模型结论**：{rec.conclusion}", "",
         "## 1. 公司画像", "", "| 项目 | 内容 |", "| --- | --- |",
         f"| 公司 | {snapshot.company_name} |", f"| 行业 | {snapshot.industry or '待补充'} |",
@@ -277,17 +278,30 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
     for dimension in research.dimensions:
         status = "" if dimension.status == "confirmed" else _status(dimension.status)
         lines.append(f"| {dimension.key} {dimension.title} | {dimension.rating} | {dimension.summary.replace('|', '／')} | {status} |")
-    d2 = research.by_key()["D2"]
-    lines.extend(["", "### 企业护城河判断", "", d2.summary, ""] + [_item_line(item) for item in d2.findings + d2.risks] + [""])
+    # The model's original-report-style reasoning is part of the final report,
+    # not a separate hidden artifact.  The compiler merely fixes placement and
+    # provenance; it never replaces it with template prose or numbers.
+    for dimension in research.dimensions:
+        status = "" if dimension.status == "confirmed" else f"（{_status(dimension.status)}）"
+        lines.extend(["", f"### {dimension.key}. {dimension.title}{status}", "", dimension.summary, ""])
+        if dimension.findings:
+            lines.extend(["#### 模型关键判断", ""] + [_item_line(item) for item in dimension.findings] + [""])
+        if dimension.risks:
+            lines.extend(["#### 模型反证与风险", ""] + [_item_line(item) for item in dimension.risks] + [""])
+        if dimension.monitoring:
+            lines.extend(["#### 跟踪条件", ""] + [f"- {item}" for item in dimension.monitoring] + [""])
     lines.extend([
         "## 5. 估值结论与情景分析", "", "| 场景 | 内在价值 | 相对当前价 |", "| --- | ---: | ---: |",
         f"| 保守（综合基准价） | {_num(result.floor_price)} {snapshot.currency} | {_num(result.floor_premium_pct)}% 溢价 |",
         f"| 基准（加权内在价值） | {_num(result.intrinsic_value)} {snapshot.currency} | {_num(((result.intrinsic_value / snapshot.current_price - 1) * 100) if result.intrinsic_value else None)}% |",
         f"| 目标买入价（GG / II） | {_num(result.target_buy_price)} {snapshot.currency} | 策略计算 |", "",
+        "### 模型估值与投资论点解读（待人工确认）", "", research.thesis, "",
         "## 6. 风险登记册", "",
     ])
     risks = [item for dim in research.dimensions for item in dim.risks] + research.counter_thesis
     lines.extend([_item_line(item) for item in risks] or ["- ⚠️ 尚未完成模型风险登记。"])
+    if research.catalysts:
+        lines.extend(["", "### 模型识别的催化剂", ""] + [_item_line(item) for item in research.catalysts])
     lines.extend(["", "## 7. 投资建议", "", f"### 龟龟策略信号\n\n- **{result.position_advice}**。", "", "### 模型研究建议（待人工确认）", "", f"- **{rec.action}**：{rec.conclusion}"])
     if rec.rationale:
         lines.extend(["", "依据："] + [_item_line(item) for item in rec.rationale])
