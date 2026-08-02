@@ -11,7 +11,7 @@ from app.evidence import is_whitelisted_url, verify_citation
 from app.gates import evaluate_gate
 from app.services import AnalysisService
 from app.turtle import TurtleSnapshot, calculate_turtle
-from app.providers import build_provider, parse_model_json
+from app.providers import DeepSeekProvider, build_provider, parse_model_json
 from app.research import ModelRecommendation, ResearchSynthesis, fallback_synthesis
 from app.schemas import ProviderSettings
 from scripts.config import bypass_system_proxy_for_tushare
@@ -95,6 +95,35 @@ def test_claude_gateway_sends_bearer_and_native_auth_headers(monkeypatch):
     assert provider.generate_json(system="system", prompt="prompt", schema={}) == {}
     assert captured["headers"]["x-api-key"] == "test-key"
     assert captured["headers"]["Authorization"] == "Bearer test-key"
+
+
+def test_deepseek_official_provider_uses_reasoning_and_thinking(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    provider = build_provider(ProviderSettings(
+        provider="deepseek", api_key_env="DEEPSEEK_API_KEY", primary_model="deepseek-v4-flash",
+    ))
+    assert isinstance(provider, DeepSeekProvider)
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "{\"ok\": true}"}}]}
+
+    def post(url, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return Response()
+
+    monkeypatch.setattr("app.providers.requests.post", post)
+    assert provider.generate_json(system="system", prompt="prompt", schema={}, max_tokens=321) == {"ok": True}
+    assert captured["url"] == "https://api.deepseek.com/chat/completions"
+    assert captured["json"]["model"] == "deepseek-v4-flash"
+    assert captured["json"]["reasoning_effort"] == "high"
+    assert captured["json"]["thinking"] == {"type": "enabled"}
+    assert captured["json"]["max_tokens"] == 321
 
 
 def test_model_json_parser_accepts_fenced_or_prefixed_json_only():

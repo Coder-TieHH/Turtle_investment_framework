@@ -58,6 +58,36 @@ class OpenAICompatibleProvider(ModelProvider):
         return parse_model_json(content)
 
 
+class DeepSeekProvider(OpenAICompatibleProvider):
+    """DeepSeek's official OpenAI-compatible chat endpoint.
+
+    The official SDK puts ``thinking`` in ``extra_body``; with direct HTTP it
+    is a top-level request member.  Research tasks need the reasoning pass,
+    while the response is still required to be JSON and validated locally.
+    """
+
+    DEFAULT_BASE_URL = "https://api.deepseek.com"
+
+    def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any], max_tokens: int | None = None) -> dict[str, Any]:
+        response = requests.post(
+            f"{self.api_base}/chat/completions",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json={
+                "model": self.model,
+                "temperature": 0,
+                "reasoning_effort": "high",
+                "thinking": {"type": "enabled"},
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": f"{prompt}\n\nRequired JSON Schema:\n{json.dumps(schema)}"}],
+                "response_format": {"type": "json_object"},
+                **({"max_tokens": max_tokens} if max_tokens else {}),
+            },
+            timeout=120,
+        )
+        response.raise_for_status()
+        return parse_model_json(response.json()["choices"][0]["message"]["content"])
+
+
 class AnthropicProvider(ModelProvider):
     """Anthropic Messages API, including gateways compatible with its protocol.
 
@@ -106,4 +136,6 @@ def build_provider(settings: ProviderSettings, *, verifier: bool = False) -> Mod
         raise RuntimeError("请先设置主分析模型或复核模型")
     if settings.provider == "anthropic":
         return AnthropicProvider(api_key, model, settings.api_base)
+    if settings.provider == "deepseek":
+        return DeepSeekProvider(settings.api_base or DeepSeekProvider.DEFAULT_BASE_URL, api_key, model)
     return OpenAICompatibleProvider(settings.api_base or "https://api.openai.com/v1", api_key, model)

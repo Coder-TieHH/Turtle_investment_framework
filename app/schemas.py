@@ -119,7 +119,7 @@ class CalculationCreate(BaseModel):
 
 class ProviderSettings(BaseModel):
     schema_version: Literal[SCHEMA_VERSION] = SCHEMA_VERSION
-    provider: Literal["openai_compatible", "anthropic"] = "openai_compatible"
+    provider: Literal["openai_compatible", "anthropic", "deepseek"] = "openai_compatible"
     api_base: Optional[str] = None
     api_key_env: str = Field(default="OPENAI_API_KEY", min_length=1, max_length=80)
     primary_model: str = Field(default="", max_length=120)
