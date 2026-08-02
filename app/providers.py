@@ -80,11 +80,23 @@ class DeepSeekProvider(OpenAICompatibleProvider):
 
     DEFAULT_BASE_URL = "https://api.deepseek.com"
 
+    def _post(self, payload: dict[str, Any]):
+        """Try the desktop VPN route, then bypass a broken HTTPS proxy."""
+        url = f"{self.api_base}/chat/completions"
+        headers = {"Authorization": f"Bearer {self.api_key}"}
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=180)
+            response.raise_for_status()
+            return response
+        except requests.RequestException:
+            session = requests.Session()
+            session.trust_env = False
+            response = session.post(url, headers=headers, json=payload, timeout=180)
+            response.raise_for_status()
+            return response
+
     def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any], max_tokens: int | None = None) -> dict[str, Any]:
-        response = requests.post(
-            f"{self.api_base}/chat/completions",
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            json={
+        response = self._post({
                 "model": self.model,
                 "temperature": 0,
                 "reasoning_effort": "high",
@@ -93,18 +105,13 @@ class DeepSeekProvider(OpenAICompatibleProvider):
                              {"role": "user", "content": f"{prompt}\n\nRequired JSON Schema:\n{json.dumps(schema)}"}],
                 "response_format": {"type": "json_object"},
                 **({"max_tokens": max_tokens} if max_tokens else {}),
-            },
-            timeout=120,
-        )
-        response.raise_for_status()
+            })
         return parse_model_json(response.json()["choices"][0]["message"]["content"])
 
     def generate_text(self, *, system: str, prompt: str, max_tokens: int | None = None) -> str:
-        response = requests.post(f"{self.api_base}/chat/completions", headers={"Authorization": f"Bearer {self.api_key}"},
-                                 json={"model": self.model, "temperature": 0, "reasoning_effort": "high", "thinking": {"type": "enabled"},
+        response = self._post({"model": self.model, "temperature": 0, "reasoning_effort": "high", "thinking": {"type": "enabled"},
                                        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                                       **({"max_tokens": max_tokens} if max_tokens else {})}, timeout=180)
-        response.raise_for_status()
+                                       **({"max_tokens": max_tokens} if max_tokens else {})})
         return response.json()["choices"][0]["message"]["content"]
 
 
