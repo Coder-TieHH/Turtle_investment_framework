@@ -20,6 +20,15 @@ def test_legacy_pdf_data_pack_renders_uncertainty_without_fabrication():
     assert "未提取" in text
 
 
+def test_pdf_value_accepts_the_prompted_uncertain_status():
+    extraction = PdfStrategyExtraction.model_validate({
+        "sections": [{"key": "P13", "title": "非经常性损益", "status": "uncertain",
+                      "values": [{"label": "政府补助", "value": "不明", "evidence_id": "e1",
+                                  "quote": "政府补助的具体现金影响未单独披露", "status": "uncertain"}]}],
+    })
+    assert extraction.sections[0].values[0].status == "uncertain"
+
+
 def test_pdf_strategy_extraction_is_a_separate_evidence_bound_task(tmp_path, monkeypatch):
     db = Database(tmp_path / "agent.sqlite3")
     db.initialize()

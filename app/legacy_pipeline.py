@@ -25,7 +25,7 @@ class EvidenceBackedValue(BaseModel):
     unit: Optional[str] = Field(default=None, max_length=40)
     evidence_id: str
     quote: str = Field(min_length=3, max_length=1000)
-    status: Literal["confirmed", "provisional", "missing"] = "confirmed"
+    status: Literal["confirmed", "provisional", "uncertain", "missing"] = "confirmed"
     note: Optional[str] = Field(default=None, max_length=300)
 
 
