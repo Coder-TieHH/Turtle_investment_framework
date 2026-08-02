@@ -1,4 +1,4 @@
-"""Small SQLite repository; all persisted product state is local and auditable."""
+"""轻量 SQLite 仓库；所有持久化产品状态均保存在本地且可审计。"""
 
 from __future__ import annotations
 
@@ -245,7 +245,7 @@ class Database:
         return dict(row) if row else None
 
     def latest_usable_research_output(self, run_id: UUID | str, kind: str = "qualitative") -> dict[str, Any] | None:
-        """Return the most recent non-fallback research artifact for retry safety."""
+        """返回最近的非回退研究工件，保障重试安全。"""
         with self.connection() as conn:
             row = conn.execute("""SELECT * FROM research_outputs
                                   WHERE run_id=? AND kind=? AND status != 'missing'
@@ -253,7 +253,7 @@ class Database:
         return dict(row) if row else None
 
     def latest_substantive_research_output(self, run_id: UUID | str, kind: str, *, minimum_json_length: int = 1500) -> dict[str, Any] | None:
-        """Find a previous non-empty narrative artifact for safe retry recovery."""
+        """查找此前有正文的叙事工件，用于安全恢复重试。"""
         with self.connection() as conn:
             row = conn.execute("""SELECT * FROM research_outputs
                                   WHERE run_id=? AND kind=? AND length(data_json) >= ?

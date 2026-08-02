@@ -1,4 +1,4 @@
-"""Versioned request and domain schemas for the Turtle Agent."""
+"""龟龟 Agent 的版本化请求与领域 Schema。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Configuration and utility functions for Turtle Investment Framework."""
+"""龟龟投资框架的配置与工具函数。"""
 
 from __future__ import annotations
 
@@ -11,17 +11,15 @@ from typing import Optional
 from urllib.parse import urlparse
 
 
-# Shared by all collector/screener clients in this Python process.  The
-# provider currently allows 120 requests/minute; 0.55 seconds gives a small
-# safety margin (about 109 requests/minute) even when different client objects
-# are used by the same local Agent process.
+# 本 Python 进程内所有采集/选股客户端共享此限制。服务商当前允许每分钟 120 次请求；
+# 即便同一 Agent 进程使用多个客户端，0.55 秒间隔仍留有小幅安全余量（约每分钟 109 次）。
 _TUSHARE_RATE_LOCK = threading.Lock()
 _tushare_last_request_at = 0.0
 _TUSHARE_MIN_REQUEST_INTERVAL_SECONDS = 0.55
 
 
 def throttle_tushare_request() -> None:
-    """Wait for the process-wide Tushare request budget before one API call."""
+    """在单次 API 调用前等待进程级 Tushare 请求额度。"""
     global _tushare_last_request_at
     with _TUSHARE_RATE_LOCK:
         remaining = _TUSHARE_MIN_REQUEST_INTERVAL_SECONDS - (
@@ -33,7 +31,7 @@ def throttle_tushare_request() -> None:
 
 
 def _load_env_file() -> None:
-    """Load .env file from project root if it exists."""
+    """若项目根目录存在 .env，则加载它。"""
     env_path = os.path.join(os.path.dirname(__file__), "..", ".env")
     env_path = os.path.normpath(env_path)
     if not os.path.isfile(env_path):
@@ -52,30 +50,25 @@ def _load_env_file() -> None:
 
 
 def get_token() -> str:
-    """Get Tushare Pro API token from environment or .env file.
+    """从环境变量或 .env 获取 Tushare Pro API 令牌。
 
-    For backward compatibility, this returns whichever token matches the
-    currently active API mode (so existing callers `TushareClient(get_token())`
-    keep working when the user switches to http_proxy in .env).
-
-    Raises:
-        RuntimeError: If no token is configured for the active mode.
+    为兼容旧调用，返回当前 API 模式匹配的令牌；用户在 .env 切换到 http_proxy 后，
+    既有的 `TushareClient(get_token())` 调用仍可工作。
     """
     _load_env_file()
     return get_token_for_mode(get_api_mode())
 
 
 def get_api_url() -> Optional[str]:
-    """Return custom Tushare API URL if TUSHARE_API_URL is set.
+    """若设置 TUSHARE_API_URL，返回自定义 Tushare API 地址。
 
-    When a broker API URL is configured, TushareClient will route all calls
-    through it and auto-upgrade to VIP endpoints for better rate limits.
+    配置券商 API 地址后，TushareClient 会经由该地址调用，并自动升级 VIP 端点以获得更高频率。
     """
     _load_env_file()
     return os.environ.get("TUSHARE_API_URL") or None
 
 
-# --- HTTP proxy / unified pro_api factory ---------------------------------
+# --- HTTP 代理 / 统一 pro_api 工厂 ---
 
 API_MODE_OFFICIAL = "official"
 API_MODE_HTTP_PROXY = "http_proxy"
@@ -191,10 +184,8 @@ def build_pro_api(token: Optional[str] = None, *, timeout: int = 30):
                 "例如 http://121.40.135.59:8010/"
             )
         bypass_system_proxy_for_tushare(url)
-        # The assigned proxy requires the SDK's internal DataApi address to be
-        # changed.  Set both the class and instance attributes: the former
-        # matches the provider's documented example and the latter covers an
-        # already-created ``pro`` client.
+        # 指定代理要求修改 SDK 内部 DataApi 地址。类属性符合服务商文档示例，实例属性则覆盖
+        # 已创建的 ``pro`` 客户端，因此两者均需设置。
         ts_client.DataApi._DataApi__http_url = url
         pro._DataApi__token = effective_token
         pro._DataApi__http_url = url
@@ -233,14 +224,14 @@ def validate_stock_code(code: str) -> str:
     """
     code = code.strip().upper()
 
-    # Already in Tushare format
+    # 已是 Tushare 格式。
     if re.match(r"^\d{6}\.(SH|SZ)$", code):
         return code
     m = re.match(r"^(\d{1,5})\.HK$", code)
     if m:
         return f"{m.group(1).zfill(5)}.HK"
 
-    # Plain 6-digit A-share code
+    # 纯 6 位 A 股代码。
     if re.match(r"^\d{6}$", code):
         if code.startswith("6"):
             return f"{code}.SH"
@@ -252,15 +243,15 @@ def validate_stock_code(code: str) -> str:
                 "Expected 6xxxxx (SH), 0xxxxx or 3xxxxx (SZ)."
             )
 
-    # Plain 1-5 digit HK code
+    # 纯 1–5 位港股代码。
     if re.match(r"^\d{1,5}$", code):
         return f"{code.zfill(5)}.HK"
 
-    # Already in US format: AAPL.US
+    # 已是美股格式，例如 AAPL.US。
     if re.match(r"^[A-Z]{1,5}\.US$", code):
         return code
 
-    # Plain alphabetic ticker → US stock
+    # 纯字母 ticker 视作美股。
     if re.match(r"^[A-Z]{1,5}$", code):
         return f"{code}.US"
 
@@ -283,7 +274,7 @@ def check_local_pdf(stock_code: str, year: int, search_dir: str = ".",
     Returns:
         Path to the PDF if found, None otherwise.
     """
-    # Extract numeric part of code
+    # 提取代码的数字部分。
     numeric_code = stock_code.split(".")[0]
 
     if report_type == "中报":

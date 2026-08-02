@@ -1,4 +1,4 @@
-"""Application services that orchestrate deterministic steps and review gates."""
+"""编排确定性步骤与审核门禁的应用服务。"""
 
 from __future__ import annotations
 
@@ -34,9 +34,8 @@ from app.tushare_import import parse_tushare_markdown
 from app.tushare_snapshot import build_snapshot_data
 
 
-# DeepSeek V4 Flash/Pro currently advertise 384K maximum completion tokens.
-# Keep this provider-specific: other compatible APIs may enforce a smaller
-# documented maximum and should not inherit a DeepSeek-only value.
+# DeepSeek V4 Flash/Pro 当前公布的最大单次输出为 384K token。该值仅适用于
+# DeepSeek；其他兼容 API 可能有更小的官方上限，不能直接继承。
 DEEPSEEK_V4_MAX_OUTPUT_TOKENS = 384_000
 
 
@@ -67,8 +66,7 @@ class _ModelClaim(BaseModel):
 
 
 class _ModelExtraction(BaseModel):
-    # A bounded first pass is more auditable and prevents a long annual report
-    # from turning one extraction request into an unbounded model response.
+    # 受限首轮更易审计，也可防止长年报让单次提取请求产生无限输出。
     facts: list[_ModelFact] = Field(default_factory=list, max_length=30)
     claims: list[_ModelClaim] = Field(default_factory=list, max_length=20)
 
@@ -84,7 +82,7 @@ class _VerificationResult(BaseModel):
 
 
 class _OfficialSearchTask(BaseModel):
-    """A model-proposed lookup, constrained to one product-approved domain."""
+    """模型提出的一项检索任务，受产品规则约束。"""
 
     question: str = Field(min_length=4, max_length=180)
     query: str = Field(min_length=3, max_length=260)
@@ -139,10 +137,10 @@ class AnalysisService:
         return source
 
     def add_downloaded_pdf(self, run_id: UUID | str, *, url: str, content: bytes, title: str | None = None) -> dict:
-        """Persist an allowlisted PDF URL with the same evidence treatment as an upload."""
+        """保存网页下载的 PDF，并按上传文件相同的证据规则处理。"""
         filename = (title or url.rsplit("/", 1)[-1].split("?", 1)[0] or "annual_report.pdf")
         source = self.add_uploaded_pdf(run_id, filename if filename.lower().endswith(".pdf") else f"{filename}.pdf", io.BytesIO(content), title=title or filename)
-        # Preserve the original official URL for auditability.
+        # 保留原始官方 URL，供审计追溯。
         assessment = classify_source(self._require_run(run_id)["market"], url, "filing")
         self.db.update_source_policy(source["id"], url=url, is_primary=assessment.tier == "primary",
                                      authority_tier=assessment.tier,
@@ -179,7 +177,7 @@ class AnalysisService:
         return fact
 
     def import_tushare_atomic_facts(self, run_id: UUID | str) -> dict[str, int]:
-        """Turn stored Tushare table cells into directly verified atomic facts."""
+        """将已保存的 Tushare 表格单元转换为可直接验证的原子事实。"""
         self._require_run(run_id)
         sources = [item for item in self.db.list_sources(run_id) if item["kind"] == "market_data"]
         if not sources:
@@ -227,7 +225,7 @@ class AnalysisService:
         return claim
 
     def run_model_analysis(self, run_id: UUID | str) -> None:
-        """Run a constrained extract/verify cycle. Models receive no tool or publication authority."""
+        """执行受限的提取/复核循环；模型没有工具或发布权限。"""
         run = self._require_run(run_id)
         evidence = self.db.list_evidence(run_id)
         if not evidence:
@@ -289,12 +287,10 @@ class AnalysisService:
         self.refresh_gate(run_id)
 
     def run_pdf_strategy_extraction(self, run_id: UUID | str) -> dict | None:
-        """Restore original Phase 2's targeted annual-report extraction task.
+        """恢复原版第 2 阶段的定向年报提取任务。
 
-        Generic page evidence is deliberately not treated as the final PDF data
-        pack.  A model converts it into the six original targets and must cite
-        every extracted value.  Failures remain visible and never block the
-        rest of the report from being generated as a draft.
+        通用页级证据不会直接视为最终 PDF 数据包。模型将其转换为六个原始目标，并须引用
+        每个提取值。失败会保持可见，但不会阻断其余流程生成草稿报告。
         """
         self._require_run(run_id)
         source_kind = {item["id"]: item["kind"] for item in self.db.list_sources(run_id)}
@@ -348,7 +344,7 @@ class AnalysisService:
         return {**row, "report_path": str(path)}
 
     def _unresolved_research_needs(self, run_id: UUID | str) -> list[str]:
-        """Create a bounded, auditable brief for official-source discovery."""
+        """为资料发现创建受限且可审计的任务简报。"""
         run = self._require_run(run_id)
         needs = [
             "行业竞争格局、市场规模与官方行业风险数据",
@@ -362,16 +358,14 @@ class AnalysisService:
             result = calculate_turtle(snapshot, run["market"], run["holding_channel"])
             needs.extend(result.warnings)
             needs.extend(snapshot.data_quality_notes)
-        # Stable order makes the plan and its audit trail reproducible.
+        # 稳定排序使计划及审计轨迹可复现。
         return list(dict.fromkeys(item for item in needs if item))[:10]
 
     def _post_research_followup_needs(self, run_id: UUID | str) -> list[str]:
-        """Turn model-produced verification to-dos into a bounded next loop.
+        """将模型生成的核实待办转换为受限的下一轮循环。
 
-        The model does not get browser authority.  Its first-pass research is
-        instead treated as a work queue: this method supplies that queue to the
-        existing allowlisted-search executor, which snapshots any retrieved
-        primary source before another analysis pass may use it.
+        模型没有浏览器权限。首轮研究会被视为工作队列；本方法将队列交给既有检索执行器，
+        任何获取的来源都会先保存快照，之后的分析步骤才可使用。
         """
         needs = self._unresolved_research_needs(run_id)
         qualitative = self.db.latest_research_output(run_id, "qualitative")
@@ -434,10 +428,8 @@ class AnalysisService:
         if "回购用途未区分" in notes:
             domain, query, question = by_market["buyback"]
             tasks.append(_OfficialSearchTask(question=question, query=query, target_domain=domain, source_kind="regulator"))
-        # §8 was always a legacy WebSearch responsibility, and §13.2 was
-        # subsequently generated from those findings plus §§7/10.  Request an
-        # official industry source every time; evidence-backed D3/D5 risks are
-        # then regenerated by the normal qualitative step.
+        # §8 原本由网页检索负责，§13.2 随后结合其结果与 §§7/10 生成。每次均请求官方
+        # 行业来源，之后由正常定性步骤重新生成带证据的 D3/D5 风险。
         domain, query, question = by_market["industry"]
         tasks.append(_OfficialSearchTask(question=question, query=query, target_domain=domain, source_kind="official_statistics"))
         return tasks
@@ -475,14 +467,12 @@ class AnalysisService:
                 system=system, prompt=prompt, schema=_OfficialSearchPlan.model_json_schema()))
         except Exception as exc:
             self.db.add_event(run_id, "warning", phase, f"模型未能生成官方资料检索计划：{exc}")
-            # Do not silently leave Rf or a disclosed buyback purpose as an
-            # assumption merely because the planning call timed out.
+            # 不能仅因规划请求超时，就静默地将 Rf 或已披露的回购用途保留为假设。
             plan = _OfficialSearchPlan()
         required = self._required_official_search_tasks(run_id)
         planned_keys = {(item.question, item.target_domain) for item in plan.tasks}
-        # The model may produce a concise plan that misses a required input.
-        # Add only the missing, deterministic task; it still passes through the
-        # identical allowlist/discovery/snapshot pipeline.
+        # 模型可能给出精简计划而遗漏必需输入；仅补入缺失的确定性任务，且仍经过相同的
+        # 来源发现与快照流程。
         plan.tasks.extend(item for item in required if (item.question, item.target_domain) not in planned_keys)
         existing_urls = {item["url"] for item in self.db.list_sources(run_id) if item.get("url")}
         session = requests.Session()
@@ -523,11 +513,10 @@ class AnalysisService:
         return {"planned": len(plan.tasks), "discovered": discovered, "captured": captured}
 
     def run_model_followups(self, run_id: UUID | str) -> dict[str, int]:
-        """Execute one evidence-backed follow-up round after first-pass research.
+        """在首轮研究后执行一轮由证据支撑的后续处理。
 
-        This is intentionally one round per user action/run.  It avoids an
-        unbounded agent loop while allowing the model's own outstanding items
-        to trigger further official-source collection and a fresh D1--D6 pass.
+        每次用户动作/任务刻意只执行一轮，避免 Agent 无边界循环，同时允许模型待办触发
+        进一步资料采集和新的 D1–D6 研究。
         """
         needs = self._post_research_followup_needs(run_id)
         if not needs:
@@ -536,9 +525,8 @@ class AnalysisService:
         self.db.add_event(run_id, "info", "followup", f"开始处理模型首轮研究提出的 {len(needs)} 项核实待办。")
         outcome = self.run_official_research(run_id, needs=needs, phase="followup-search")
         if outcome["captured"]:
-            # New snapshots are evidence, not conclusions.  Re-extract and
-            # re-run the constrained model passes so the final report can say
-            # which to-dos were actually resolved.
+            # 新快照只是证据而非结论；需重新提取并执行受限模型步骤，最终报告才能说明
+            # 哪些待办已真正解决。
             self.run_pdf_strategy_extraction(run_id)
             if self.db.list_evidence(run_id) and self.db.get_setting("model"):
                 self.run_model_analysis(run_id)
@@ -549,7 +537,7 @@ class AnalysisService:
         return outcome
 
     def collect_tushare_data(self, run_id: UUID | str) -> dict:
-        """Run the existing collector into this run's immutable artifact store."""
+        """将既有采集器运行结果写入本任务的不可变工件库。"""
         run = self._require_run(run_id)
         target = self.artifacts.run_dir(run_id) / "tushare_market.md"
         project_root = Path(__file__).resolve().parents[1]
@@ -687,9 +675,8 @@ class AnalysisService:
                 self.db.add_event(run_id, "info", "research", "主模型已按原版职责完成六个 D1-D6 专项研究及综合建议。")
             except Exception as exc:
                 self.db.add_event(run_id, "warning", "research", f"六维模型研究失败；输出待验证草稿：{exc}")
-                # A temporary gateway/JSON failure must not erase the last
-                # usable D1--D6 research result.  Preserve it as the new
-                # version and make the failure visible in the audit log.
+                # 临时网关/JSON 故障不能抹除上一个可用的 D1–D6 研究结果。将其保留为
+                # 新版本，并把失败明确写入审计日志。
                 if prior and prior["status"] != "missing":
                     research = ResearchSynthesis.model_validate(json.loads(prior["data_json"]))
                     status = prior["status"]
@@ -705,7 +692,7 @@ class AnalysisService:
         return {**row, "research": research.model_dump(mode="json"), "report_path": str(path)}
 
     def run_full_research(self, run_id: UUID | str) -> None:
-        """One local task mirroring the legacy pipeline with inspectable artifacts."""
+        """一项复现历史流水线、且工件可检查的本地任务。"""
         self._require_run(run_id)
         self.db.update_run(run_id, status="extracting")
         if not any(item["kind"] == "market_data" for item in self.db.list_sources(run_id)):
@@ -718,19 +705,15 @@ class AnalysisService:
                 self.build_tushare_snapshot(run_id)
             except Exception as exc:
                 self.db.add_event(run_id, "warning", "turtle", f"尚不能建立完整数值快照：{exc}")
-        # Original Phase 2: annual-report pages are first transformed into
-        # strategy fields P2/P3/P4/P6/P13/SUB, then used by later analysis.
+        # 原版第 2 阶段：先将年报页面转换为 P2/P3/P4/P6/P13/SUB 策略字段，供后续分析使用。
         self.run_pdf_strategy_extraction(run_id)
-        # Missing data can now trigger a model-planned, code-controlled lookup
-        # of official sources before extraction and the D1--D6 research pass.
+        # 缺失数据可在提取和 D1–D6 研究前触发“模型规划、代码受控”的资料查询。
         self.run_official_research(run_id)
         if self.db.list_evidence(run_id) and self.db.get_setting("model"):
             self.run_model_analysis(run_id)
         self.run_qualitative_research(run_id)
-        # A first-pass report is allowed to create research to-dos.  Resolve
-        # them through one controlled official-source loop before narrative
-        # publication, then retain unresolved items visibly if nothing can be
-        # verified.
+        # 首轮研究允许产生待办。在叙事报告生成前通过一次受控资料循环处理它们；若无法
+        # 验证，则显式保留未解决项。
         self.run_model_followups(run_id)
         self.run_model_final_report(run_id)
         self.generate_draft_report(run_id)
@@ -769,11 +752,10 @@ class AnalysisService:
                 self.db.add_event(run_id, "warning", "verify", f"声明 {item.claim_id} 未获证据支持：{item.reason}")
 
     def run_model_final_report(self, run_id: UUID | str) -> dict | None:
-        """Have the model write the original-style 0--7 report from typed inputs.
+        """让模型根据有类型输入撰写原版风格的 0–7 节报告。
 
-        Markdown is intentional here: final narrative is not a control-plane
-        JSON payload.  Numeric inputs are precomputed and supplied verbatim;
-        headings are checked before the report may replace the compiled draft.
+        此处刻意使用 Markdown：最终叙事不是控制面的 JSON 载荷。数值输入已预先计算并原样提供；
+        只有通过标题校验后，模型报告才可替换编译草稿。
         """
         run = self._require_run(run_id)
         raw_settings = self.db.get_setting("model")
@@ -808,9 +790,7 @@ class AnalysisService:
         except Exception as exc:
             self.db.add_event(run_id, "warning", "model-report", f"模型完整报告生成失败，使用结构化编译草稿：{exc}")
             return None
-        # Some small/fast models occasionally return a heading outline while
-        # still reporting a successful request.  Never let that erase a
-        # previously generated substantive report during a retry.
+        # 部分快速模型会在请求成功时仅返回标题大纲。重试时绝不能让它覆盖已有正文报告。
         narrative_length = len("".join(line for line in text.splitlines() if not line.lstrip().startswith("#")))
         if narrative_length < 600:
             previous = self.db.latest_substantive_research_output(run_id, "model_final_report")
@@ -820,8 +800,7 @@ class AnalysisService:
             else:
                 self.db.add_event(run_id, "warning", "model-report", "模型仅返回空章节大纲，未替换结构化编译草稿。")
                 return None
-        # Keep the raw response locally even when rejected.  This makes a
-        # format failure diagnosable without ever making it a published report.
+        # 即使拒绝也在本地保留原始响应，便于诊断格式问题，同时绝不把它作为已发布报告。
         self.artifacts.rejected_model_report_path(run_id).write_text(text + "\n", encoding="utf-8")
         headings = ("## 0. 执行摘要", "## 4. 定性维度", "## 7. 投资建议")
         if not all(item in text for item in headings):
@@ -844,9 +823,7 @@ class AnalysisService:
                 if not all(item in text for item in headings):
                     self.db.add_event(run_id, "warning", "model-report", "模型报告经格式修订后仍缺少原版必需章节，未替换草稿。")
                     return None
-        # Long reports can exhaust a model's response budget near the risk and
-        # recommendation tail.  Generate those decision-critical sections in
-        # a dedicated pass instead of accepting empty headings.
+        # 长报告可能在风险与建议尾部耗尽模型输出额度；单独生成这些决策关键章节，避免接受空标题。
         compact_tail = {
             "python_calculations": result.to_dict(),
             "model_research": payload["qualitative_research"],
@@ -879,11 +856,8 @@ class AnalysisService:
         except Exception as exc:
             self.db.add_event(run_id, "warning", "model-report", f"模型报告尾部补全失败，保留原始模型正文：{exc}")
         if not tail_replaced:
-            # The six-dimensional analysis and recommendation have already
-            # been model-produced and schema-validated.  If a provider fails
-            # the *presentation-only* tail call, compile those same model
-            # conclusions with deterministic calculation rows instead of
-            # publishing blank report sections.
+            # 六维分析和建议已经由模型产出并通过 Schema 校验。若提供商在仅负责展示的尾部
+            # 调用中失败，就用相同模型结论与确定性计算行编译，不能发布空白章节。
             fallback = render_complete_turtle_report(
                 run,
                 snapshot,

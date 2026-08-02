@@ -1,4 +1,4 @@
-"""Immutable local source storage and PDF-to-evidence extraction."""
+"""不可变的本地来源存储与 PDF 证据提取。"""
 
 from __future__ import annotations
 
@@ -61,12 +61,12 @@ class ArtifactStore:
         return self.run_dir(run_id) / "validation_diagnostics.md"
 
     def pdf_strategy_data_pack_path(self, run_id: UUID | str) -> Path:
-        """Compatibility artifact for original Phase 2 PDF extraction."""
+        """兼容原版第 2 阶段 PDF 提取的工件路径。"""
         return self.run_dir(run_id) / "data_pack_report.md"
 
 
 def extract_pdf_evidence(db: Database, run_id: UUID | str, source_id: UUID | str, pdf_path: Path) -> int:
-    """Extract page-local evidence. Empty/garbled pages are not treated as proof."""
+    """提取页内证据；空页或乱码页不视为证明材料。"""
     try:
         import pdfplumber
     except ImportError as exc:  # pragma: no cover - installation guard
@@ -79,7 +79,7 @@ def extract_pdf_evidence(db: Database, run_id: UUID | str, source_id: UUID | str
             if len(text) < 30:
                 continue
             quality = "high" if len(text) >= 200 else "medium"
-            # Keep evidence chunks page-bound so a citation never crosses a page boundary.
+            # 证据块必须限制在单页内，确保引用不会跨越页边界。
             for start in range(0, len(text), 5000):
                 chunk = text[start:start + 5000]
                 db.add_evidence(run_id, source_id, page=page_number, char_start=start,
@@ -89,7 +89,7 @@ def extract_pdf_evidence(db: Database, run_id: UUID | str, source_id: UUID | str
 
 
 def create_ocr_derivative(pdf_path: Path) -> Path | None:
-    """Run local OCR when available; never send source documents to an OCR service."""
+    """可用时运行本地 OCR；绝不将原始文件发送给 OCR 服务。"""
     executable = shutil.which("ocrmypdf")
     if not executable:
         return None
@@ -105,7 +105,7 @@ def create_ocr_derivative(pdf_path: Path) -> Path | None:
 
 
 def extract_web_evidence(db: Database, run_id: UUID | str, source_id: UUID | str, content: bytes) -> int:
-    """Create immutable evidence chunks from a captured allowlisted web page."""
+    """从已保存网页创建不可变证据块。"""
     text = content.decode("utf-8", errors="replace")
     text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.I | re.S)
     text = re.sub(r"<[^>]+>", " ", text)

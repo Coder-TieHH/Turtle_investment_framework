@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for the local, evidence-first Turtle Agent."""
+"""本地、证据优先的龟龟 Agent FastAPI 入口。"""
 
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ async def upload_source(run_id: UUID, request: Request, file: Annotated[UploadFi
 
 @app.post("/api/analyses/{run_id}/sources/web", status_code=201)
 def capture_web_source(run_id: UUID, payload: SourceCreate, request: Request) -> dict:
-    """Capture a public web source and assign its usable evidence tier."""
+    """保存公开网页来源，并赋予可使用的证据等级。"""
     run = get_run_or_404(db(request), run_id)
     if not payload.url:
         raise HTTPException(422, "网页来源必须提供 URL")
@@ -232,7 +232,7 @@ def run_full_research(run_id: UUID, request: Request, background_tasks: Backgrou
 
 @app.post("/api/analyses/{run_id}/research/official-sources", status_code=202)
 def research_official_sources(run_id: UUID, request: Request, background_tasks: BackgroundTasks) -> dict:
-    """Use the configured model to plan a bounded search for unresolved items."""
+    """使用已配置模型，为未解决事项规划受限检索。"""
     get_run_or_404(db(request), run_id)
     background_tasks.add_task(service(request).run_official_research, run_id)
     return {"status": "queued", "message": "模型将仅检索白名单中的官方资料，并保存本地快照供后续复核。"}
@@ -240,7 +240,7 @@ def research_official_sources(run_id: UUID, request: Request, background_tasks: 
 
 @app.post("/api/analyses/{run_id}/research/followups", status_code=202)
 def run_research_followups(run_id: UUID, request: Request, background_tasks: BackgroundTasks) -> dict:
-    """Resolve the first-pass model's verification to-dos in one safe loop."""
+    """通过一次安全循环处理模型首轮研究的核实待办。"""
     get_run_or_404(db(request), run_id)
     background_tasks.add_task(service(request).run_model_followups, run_id)
     return {"status": "queued", "message": "将根据首轮模型研究的待办补充官方资料，并重新执行受限研究。"}
@@ -334,7 +334,7 @@ def get_model_settings(request: Request) -> dict:
 
 @app.put("/api/settings/model")
 def save_model_settings(payload: ProviderSettings, request: Request) -> dict:
-    # Keys are deliberately referenced by environment-variable name, never stored in SQLite.
+    # 密钥仅以环境变量名引用，绝不写入 SQLite。
     value = payload.model_dump()
     db(request).set_setting("model", value)
     return value

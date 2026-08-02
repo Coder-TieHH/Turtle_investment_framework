@@ -1,7 +1,6 @@
-"""Configuration for Turtle Screener (龟龟选股器).
+"""龟龟选股器配置。
 
-Defines ScreenerConfig dataclass with all tunable thresholds, scoring weights,
-and cache settings for Tier 1 / Tier 2 screening pipeline.
+定义 ScreenerConfig 数据类，集中管理一级/二级筛选流程的可调阈值、评分权重和缓存设置。
 """
 
 from __future__ import annotations
@@ -44,7 +43,7 @@ class ScreenerConfig:
     - ROE, FCF yield, penetration R, EV/EBITDA (inverse), floor premium (inverse)
     """
 
-    # --- Tier 1: Hard filters ---
+    # --- 一级：硬筛选 ---
     min_listing_years: int = 3
     min_market_cap_yi: float = 5.0  # 亿元
     min_turnover_pct: float = 0.1   # %
@@ -52,37 +51,37 @@ class ScreenerConfig:
     max_pe: float = 50.0
     include_bank: bool = False  # 是否包含银行股
 
-    # --- Tier 1: Dual-channel PE ---
+    # --- 一级：双通道 PE ---
     obs_channel_limit: int = 50
 
-    # --- Tier 1: Ranking & cutoff ---
+    # --- 一级：排序与截断 ---
     tier2_main_limit: int = 150
     dv_weight: float = 0.4
     pe_weight: float = 0.3
     pb_weight: float = 0.3
 
-    # --- Tier 2: Hard vetoes ---
+    # --- 二级：硬否决 ---
     max_pledge_pct: float = 70.0
 
-    # --- Tier 2: Financial quality ---
+    # --- 二级：财务质量 ---
     min_roe: float = 8.0             # %
     min_gross_margin: float = 15.0   # %
     max_debt_ratio: float = 70.0     # %
 
-    # --- Tier 2: Observation channel quality (relaxed vs main) ---
+    # --- 二级：观察通道质量（较主通道宽松） ---
     min_roe_obs: float = 0.0                # vs 8% for main channel
     min_fcf_margin_obs: float = 0.0         # FCF/Revenue >= 0%
     min_fcf_positive_years_obs: int = 2     # FCF positive in >= 2 of 5 years
     obs_require_ocf_positive: bool = True   # Latest year OCF > 0
 
-    # --- Scoring weights ---
+    # --- 评分权重 ---
     weight_roe: float = 0.20
     weight_fcf_yield: float = 0.20
     weight_penetration_r: float = 0.25
     weight_ev_ebitda: float = 0.15
     weight_floor_premium: float = 0.20
 
-    # --- Cache ---
+    # --- 缓存 ---
     cache_dir: str = ".turtle-agent/screener-cache"
     cache_stock_basic_ttl_days: int = 7
     cache_daily_basic_ttl_days: int = 0  # 0 = same-day only
@@ -94,7 +93,7 @@ class ScreenerConfig:
 
     @property
     def tier2_max_stocks(self) -> int:
-        """Total stocks entering Tier 2 = main + observation."""
+        """进入二级筛选的股票总数 = 主通道 + 观察通道。"""
         return self.tier2_main_limit + self.obs_channel_limit
 
     @property

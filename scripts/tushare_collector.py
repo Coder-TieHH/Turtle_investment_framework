@@ -37,8 +37,8 @@ from config import (
 )
 from format_utils import format_number, format_table, format_header
 
-# Re-export all constants and mixin classes for backward compatibility.
-# Tests and external code import these from tushare_collector directly:
+# 为向后兼容重新导出全部常量和混入类。
+# 测试和外部代码会直接从 tushare_collector 导入：
 #   from tushare_collector import TushareClient, WarningsCollector, rate_limit
 #   from tushare_collector import _VIP_MAP, HK_INCOME_MAP, US_INCOME_MAP
 from tushare_modules import (
@@ -83,13 +83,12 @@ class TushareClient(
         self._cache_dir = os.path.join("output", ".collector_cache")
         self._fy_end_month: int = 12  # default: calendar year
         self._currency: str = "CNY"
-        # Unified factory: handles official / http_proxy / broker modes per .env
+        # 统一工厂：依据 .env 处理 official / http_proxy / broker 模式。
         self.pro, info = build_pro_api(token)
         self._api_mode = info["mode"]
         self._api_url = info["url"]
         self._vip_mode = info["vip_mode"]
-        # `token` is what the caller passed; the factory may have replaced it
-        # with the mode-specific token (e.g. TUSHARE_TOKEN_HTTP).
+        # `token` 是调用方传入值；工厂可能已将其替换为模式专用令牌（如 TUSHARE_TOKEN_HTTP）。
         self.token = info["token"]
 
     @rate_limit
@@ -108,7 +107,7 @@ class TushareClient(
         Raises:
             RuntimeError: After MAX_RETRIES failures.
         """
-        # Auto-upgrade to VIP endpoint when broker is active
+        # 券商模式启用时自动升级到 VIP 端点。
         effective_name = api_name
         if self._vip_mode and api_name in _VIP_MAP:
             effective_name = _VIP_MAP[api_name]
@@ -128,7 +127,7 @@ class TushareClient(
                         "RemoteDisconnected" in str(e)
                     if is_conn_err:
                         print(f"[retry {attempt}/{self.MAX_RETRIES}] {effective_name}: connection error, re-creating API client...", file=sys.stderr)
-                        # Rebuild via factory so http_proxy/broker overrides re-apply
+                        # 经由工厂重建，使 http_proxy/broker 覆盖配置重新生效。
                         self.pro, _info = build_pro_api(self.token)
                     else:
                         print(f"[retry {attempt}/{self.MAX_RETRIES}] {effective_name}: {e}", file=sys.stderr)
@@ -160,7 +159,7 @@ class TushareClient(
         cache_file = os.path.join(self._cache_dir, "us_daily_all.parquet")
         today = pd.Timestamp.now().strftime("%Y%m%d")
 
-        # Check cache: file exists AND was created today
+        # 检查缓存：文件存在且创建于当天。
         if os.path.exists(cache_file):
             mtime = os.path.getmtime(cache_file)
             cache_date = pd.Timestamp.fromtimestamp(mtime).strftime("%Y%m%d")
@@ -170,7 +169,7 @@ class TushareClient(
                     df = df[df["ts_code"] == ts_code]
                 return df
 
-        # Bulk fetch all US stocks
+        # 批量获取全部美股。
         df = self._safe_call("us_daily", limit=6000,
                              fields="ts_code,trade_date,open,high,low,close,"
                                     "vol,amount,pe,pb,total_mv")
@@ -230,7 +229,7 @@ Examples:
 def main():
     args = parse_args()
 
-    # Validate and normalize stock code
+    # 校验并规范化股票代码。
     try:
         ts_code = validate_stock_code(args.code)
     except ValueError as e:
@@ -245,7 +244,7 @@ def main():
         print(f"  Extra fields: {args.extra_fields or 'none'}")
         return
 
-    # Get token (mode-aware: http_proxy → TUSHARE_TOKEN_HTTP, else TUSHARE_TOKEN)
+    # 获取令牌（按模式选择：http_proxy → TUSHARE_TOKEN_HTTP，否则 TUSHARE_TOKEN）。
     token = args.token or get_token()
     client = TushareClient(token)
     print(f"[INFO] Tushare API mode: {client._api_mode}"
@@ -273,7 +272,7 @@ def main():
         print(f"Collecting data for {ts_code}...")
         data_pack = client.assemble_data_pack(ts_code)
 
-    # Handle extra fields
+    # 处理额外字段。
     if args.extra_fields:
         extra_lines = ["\n", format_header(2, "附加字段"), ""]
         for field_spec in args.extra_fields:
@@ -294,7 +293,7 @@ def main():
                 extra_lines.append(f"- {endpoint}.{field_name}: 获取失败 ({e})")
         data_pack += "\n".join(extra_lines)
 
-    # Write output
+    # 写入输出文件。
     import os
     os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
     with open(args.output, "w", encoding="utf-8") as f:

@@ -1,10 +1,7 @@
-"""Compatibility contracts for the original Turtle research pipeline.
+"""原版龟龟研究流水线的兼容契约。
 
-The original project used separate prompts to turn pre-located annual-report
-sections into a small, strategy-specific data pack.  This module preserves
-that responsibility without reviving a Markdown prompt coordinator: a model
-may extract source text into this schema, while all later calculations remain
-deterministic and auditable.
+旧工程使用独立提示词，将预定位的年报章节转换为小型策略数据包。新模块保留该职责，
+但不复活 Markdown 提示词协调器：模型可将原文提取到此 Schema，后续计算仍保持确定性且可审计。
 """
 
 from __future__ import annotations
@@ -18,7 +15,7 @@ LEGACY_PIPELINE_SCHEMA_VERSION = "1.0"
 
 
 class EvidenceBackedValue(BaseModel):
-    """One source value; uncertainty is explicit rather than filled in."""
+    """一项来源数值；不确定性必须显式标出，不得补填。"""
 
     label: str = Field(min_length=1, max_length=120)
     value: str = Field(min_length=1, max_length=500)
@@ -30,22 +27,20 @@ class EvidenceBackedValue(BaseModel):
 
 
 class PdfStrategySection(BaseModel):
-    """One of the legacy P2/P3/P4/P6/P13/SUB extraction targets."""
+    """原版 P2/P3/P4/P6/P13/SUB 提取目标之一。"""
 
     key: Literal["P2", "P3", "P4", "P6", "P13", "SUB"]
     title: str = Field(min_length=1, max_length=100)
     status: Literal["available", "missing", "uncertain"]
     summary: str = Field(default="", max_length=900)
-    # The source data pack is a decision input, not a transcription of every
-    # annual-report table.  Keeping the most material 12 rows per target also
-    # avoids Claude-compatible gateways truncating an otherwise valid schema
-    # response halfway through JSON.
+    # 来源数据包是决策输入，不是所有年报表格的转录。每个目标仅保留最重要的 12 行，
+    # 也可避免 Claude 兼容网关在有效 Schema 响应的 JSON 中途截断。
     values: list[EvidenceBackedValue] = Field(default_factory=list, max_length=12)
     warnings: list[str] = Field(default_factory=list, max_length=10)
 
 
 class PdfStrategyExtraction(BaseModel):
-    """Typed equivalent of the legacy ``data_pack_report.md`` artifact."""
+    """原版 ``data_pack_report.md`` 工件的有类型等价物。"""
 
     schema_version: Literal["1.0"] = LEGACY_PIPELINE_SCHEMA_VERSION
     document_kind: Literal["annual_report", "interim_report", "unknown"] = "unknown"
@@ -57,7 +52,7 @@ class PdfStrategyExtraction(BaseModel):
 
 
 def render_pdf_strategy_data_pack(extraction: PdfStrategyExtraction) -> str:
-    """Human-readable compatibility artifact, never a calculation input parser."""
+    """供人阅读的兼容工件，绝不作为计算输入解析器。"""
 
     lines = [
         "# 年报附注策略数据包（结构化提取）", "",

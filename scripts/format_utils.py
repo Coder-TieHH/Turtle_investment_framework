@@ -1,6 +1,6 @@
-"""Markdown output formatting utilities for Turtle Investment Framework.
+"""龟龟投资框架的 Markdown 输出格式化工具。
 
-All financial amounts are in millions RMB (raw yuan / 1e6).
+全部财务金额以人民币百万元表示（原始元金额 / 1e6）。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def format_number(value, divider: float = 1e6, decimals: int = 2) -> str:
         num = float(value) / divider
     except (TypeError, ValueError):
         return "—"
-    # Check for NaN
+    # 检查 NaN。
     if num != num:
         return "—"
     return f"{num:,.{decimals}f}"
@@ -51,7 +51,7 @@ def format_table(headers: List[str], rows: List[List[str]],
     if alignments is None:
         alignments = ["l"] * n_cols
 
-    # Build separator row
+    # 构造分隔行。
     sep_parts = []
     for a in alignments:
         if a == "r":
@@ -65,7 +65,7 @@ def format_table(headers: List[str], rows: List[List[str]],
     lines.append("| " + " | ".join(headers) + " |")
     lines.append("| " + " | ".join(sep_parts) + " |")
     for row in rows:
-        # Pad row to match header length
+        # 补齐行长度以匹配表头。
         padded = list(row) + [""] * (n_cols - len(row))
         lines.append("| " + " | ".join(str(c) if c is not None else "—" for c in padded[:n_cols]) + " |")
 

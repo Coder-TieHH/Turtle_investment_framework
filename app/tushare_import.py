@@ -1,4 +1,4 @@
-"""Deterministic importer for local Tushare Markdown snapshots."""
+"""本地 Tushare Markdown 快照的确定性导入器。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ class TushareCell:
 
 
 def parse_tushare_markdown(markdown: str) -> list[TushareCell]:
-    """Extract one atomic fact per non-empty table cell, retaining its row."""
+    """从每个非空表格单元提取一条原子事实，并保留所在行。"""
     section, header, result = "unclassified", None, []
     for raw_line in markdown.splitlines():
         line = raw_line.strip()
@@ -24,8 +24,7 @@ def parse_tushare_markdown(markdown: str) -> list[TushareCell]:
             section, header = line[3:].strip(), None
             continue
         if line.startswith("#"):
-            # A subheading generally starts a new table with a different
-            # orientation while remaining in the same high-level section.
+            # 子标题通常表示同一大节内开始了一张方向不同的新表。
             header = None
             continue
         if not line.startswith("|"):
@@ -38,9 +37,8 @@ def parse_tushare_markdown(markdown: str) -> list[TushareCell]:
             continue
         if len(cells) < 2:
             continue
-        # Some derived tables are transposed: each row is a year and each
-        # subsequent column is a metric (for example §17.3 real cash income).
-        # Preserve those cells in the same metric/period form as normal tables.
+        # 部分衍生表采用转置布局：每行一个年度，后续列为指标（如 §17.3 实际现金收入）。
+        # 仍以普通表的“指标/期间”形式保留这些单元格。
         if header[0] in {"年份", "年度", "年"}:
             period = cells[0]
             if not re.fullmatch(r"\d{4}(?:Q[1-4]|H1)?", period):

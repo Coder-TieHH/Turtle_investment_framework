@@ -1,9 +1,7 @@
-"""Structured qualitative research and report compilation for Turtle v2.
+"""龟龟 v2 的结构化定性研究与报告编译。
 
-The old project used long Markdown prompts as the contract between agents.  This
-module keeps the same D1--D6 and final-report contract, but makes it explicit
-and versioned so model prose is a stored research artifact rather than control
-flow.
+旧工程以长 Markdown 提示词作为 Agent 间契约。本模块保留相同的 D1–D6 和最终报告契约，
+但将其显式化和版本化，使模型文字成为可存储的研究工件而非控制流程。
 """
 
 from __future__ import annotations
@@ -88,9 +86,8 @@ def _num(value: float | None, digits: int = 2) -> str:
 
 
 def _item_line(item: ResearchItem) -> str:
-    # Confirmed statements are the report body, not an audit log.  Keep the
-    # internal evidence identifiers out of normal reading and surface only
-    # items that still require the user's attention.
+    # 已确认声明属于报告正文，而非审计日志。正常阅读时隐藏内部证据编号，
+    # 仅展示仍需用户留意的事项。
     if item.status == "confirmed":
         return f"- {item.statement}"
     refs = []
@@ -103,11 +100,10 @@ def _item_line(item: ResearchItem) -> str:
 
 
 def _calculation_trace(snapshot: TurtleSnapshot, result: TurtleResult, market: str, holding_channel: str | None) -> list[str]:
-    """Show the inputs and arithmetic behind the strategy's decision metrics.
+    """展示策略决策指标背后的输入与算术过程。
 
-    This is deliberately rendered from the immutable snapshot and the Python
-    result, never from model prose.  It makes an analyst able to reproduce the
-    important metrics with a calculator while keeping the report readable.
+    内容刻意仅根据不可变快照和 Python 结果渲染，绝不取自模型文字；分析者可用计算器复算
+    关键指标，同时报告仍保持可读。
     """
     annuals = sorted(snapshot.annuals, key=lambda item: item.year, reverse=True)
     latest = annuals[0]
@@ -177,7 +173,7 @@ def render_qualitative_report(run: dict, research: ResearchSynthesis) -> str:
 
 
 def render_incomplete_turtle_report(run: dict, research: ResearchSynthesis, sources: list[dict]) -> str:
-    """Keep the historical report contract when deterministic market data is unavailable."""
+    """确定性市场数据不可用时，仍保持历史报告契约。"""
     lines = [
         f"# [待补充数据草稿] {run['stock_code']} — 龟龟投资策略分析报告", "",
         "## 0. 执行摘要", "", "⚠️ 未能建立完整的 Tushare/Python 数值快照；以下为模型研究建议，不能视为策略计算结论。", "",
@@ -204,7 +200,7 @@ def render_incomplete_turtle_report(run: dict, research: ResearchSynthesis, sour
 
 def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: TurtleResult, research: ResearchSynthesis,
                                   sources: list[dict], *, draft: bool, reviews: list[dict]) -> str:
-    """Compile the historical 0--7 Turtle report with no model-generated numbers."""
+    """编译历史 0–7 节龟龟报告，不使用模型生成数值。"""
     latest = result.annual_rows[0]
     rec = research.recommendation
     d2_status = "" if research.by_key()["D2"].status == "confirmed" else f"（{_status(research.by_key()['D2'].status)}）"
@@ -278,9 +274,8 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
     for dimension in research.dimensions:
         status = "" if dimension.status == "confirmed" else _status(dimension.status)
         lines.append(f"| {dimension.key} {dimension.title} | {dimension.rating} | {dimension.summary.replace('|', '／')} | {status} |")
-    # The model's original-report-style reasoning is part of the final report,
-    # not a separate hidden artifact.  The compiler merely fixes placement and
-    # provenance; it never replaces it with template prose or numbers.
+    # 模型按原版报告风格给出的推理属于最终报告的一部分，而不是隐藏工件。
+    # 编译器只固定位置与溯源信息，绝不以模板文案或数字替换它。
     for dimension in research.dimensions:
         status = "" if dimension.status == "confirmed" else f"（{_status(dimension.status)}）"
         heading = "### 企业护城河判断" if dimension.key == "D2" else f"### {dimension.key}. {dimension.title}{status}"
@@ -326,5 +321,5 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
 
 
 def synthesis_context(research: ResearchSynthesis) -> str:
-    """Compact stable representation used when a report is regenerated."""
+    """报告重新生成时使用的紧凑稳定表示。"""
     return json.dumps(research.model_dump(mode="json"), ensure_ascii=False)

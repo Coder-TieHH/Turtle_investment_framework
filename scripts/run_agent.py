@@ -1,4 +1,4 @@
-"""Start the local Turtle Investment Agent on the loopback interface only."""
+"""仅在回环地址启动本地龟龟投资 Agent。"""
 
 from __future__ import annotations
 
@@ -10,8 +10,7 @@ import uvicorn
 
 if __name__ == "__main__":
     project_root = Path(__file__).resolve().parents[1]
-    # `scripts/` is otherwise the import root when this file is executed directly.
-    # app_dir is also propagated to Uvicorn's Windows reload subprocess.
+    # 直接执行时 ``scripts/`` 会成为导入根目录；app_dir 也会传给 Uvicorn 的 Windows 重载子进程。
     uvicorn.run(
         "app.main:app",
         host="127.0.0.1",

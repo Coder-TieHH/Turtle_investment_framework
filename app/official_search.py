@@ -1,9 +1,7 @@
-"""Controlled discovery of first-party sources for unresolved research items.
+"""为未解决研究事项受控发现来源。
 
-The language model plans *what* to look for.  It never receives a network
-tool: this module performs discovery, accepts only an already allowlisted
-domain, stores the resulting page locally, and leaves evidence validation to
-the normal pipeline.
+语言模型只规划“查什么”，从不获得网络工具权限；本模块负责发现、保存本地快照，
+并将证据校验交给常规流程。
 """
 
 from __future__ import annotations
@@ -48,7 +46,7 @@ class _ResultParser(HTMLParser):
 
 
 def _destination(href: str) -> str:
-    """Unwrap DuckDuckGo's redirect URL without following it."""
+    """解析 DuckDuckGo 的跳转链接，但不实际跟随跳转。"""
     parsed = urlparse(href)
     if "duckduckgo.com" in (parsed.hostname or "") and parsed.path.startswith("/l/"):
         return unquote(parse_qs(parsed.query).get("uddg", [""])[0])
@@ -57,19 +55,15 @@ def _destination(href: str) -> str:
 
 def discover_official_urls(query: str, market: str, domain: str, *, limit: int = 2,
                            get=None) -> list[SearchHit]:
-    """Discover a small set of official URLs; search pages are never evidence.
+    """发现少量目标来源 URL；搜索结果页永远不是证据。
 
-    DuckDuckGo is used only as a directory.  Every returned URL is separately
-    checked against the product's source whitelist before it can be fetched or
-    saved.  Passing ``get`` makes the security boundary easy to regression test.
+    DuckDuckGo 仅充当链接目录。返回 URL 会在抓取和保存前单独做安全校验；传入
+    ``get`` 可使安全边界易于回归测试。
     """
     clients = [get] if get is not None else []
     if get is None:
-        # A VPN may be a system proxy (where direct requests fail), a TUN
-        # interface (where both work), or a gateway-only proxy (where system
-        # proxy requests fail).  Try the configured system route first and
-        # then a direct route by default.  The environment override makes the
-        # route reproducible when diagnosing a local network issue.
+        # VPN 可能是系统代理、TUN 接口或仅网关代理。默认先走系统代理，再尝试直连；
+        # 环境变量可固定该选择，便于排查本机网络问题。
         mode = os.getenv("TURTLE_WEB_PROXY_MODE", "auto").lower()
         if mode not in {"auto", "system", "direct"}:
             raise ValueError("TURTLE_WEB_PROXY_MODE must be auto, system or direct")
@@ -84,9 +78,8 @@ def discover_official_urls(query: str, market: str, domain: str, *, limit: int =
     lookup = f"site:{domain} {query}"[:500]
     sources = [
         ("https://html.duckduckgo.com/html/", {"q": lookup}),
-        # DuckDuckGo is unavailable on some mainland networks.  Bing is a
-        # discovery fallback only; its result page is never persisted as a
-        # research source or treated as evidence.
+        # 部分大陆网络无法访问 DuckDuckGo；Bing 仅用于发现链接，
+        # 搜索结果页绝不保存为研究来源或证据。
         ("https://www.bing.com/search", {"q": lookup}),
     ]
     last_error: requests.RequestException | None = None
@@ -111,8 +104,7 @@ def discover_official_urls(query: str, market: str, domain: str, *, limit: int =
                     continue
                 if not is_safe_remote_url(url).ok:
                     continue
-                # The plan may only ask for its selected domain, not a
-                # neighbouring search-result host.
+                # 计划只能使用指定域名，不能借用搜索结果中的相邻站点。
                 host = (urlparse(url).hostname or "").lower()
                 if host != domain.lower() and not host.endswith("." + domain.lower()):
                     continue

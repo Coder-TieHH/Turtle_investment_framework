@@ -1,4 +1,4 @@
-"""Evidence source policy and deterministic validation functions."""
+"""证据来源策略与确定性校验函数。"""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ class ValidationResult:
 
 @dataclass(frozen=True)
 class SourceAssessment:
-    """How a captured source may be used by the research workflow."""
+    """已保存来源在研究流程中的可用方式。"""
 
     tier: str
     calculation_eligible: bool
@@ -30,7 +30,7 @@ class SourceAssessment:
 
 
 def classify_source(market: str, url: str | None, kind: str) -> SourceAssessment:
-    """Classify sources without treating open-web material as primary evidence."""
+    """对来源分级，但不将开放网页材料视作一手证据。"""
     if not url:
         return SourceAssessment("user_supplied", False, "用户上传来源；需人工确认发布主体和数据时点。")
     official = is_whitelisted_url(market, url).ok
@@ -42,7 +42,7 @@ def classify_source(market: str, url: str | None, kind: str) -> SourceAssessment
 
 
 def is_safe_remote_url(url: str | None) -> ValidationResult:
-    """Allow open-web research while rejecting obvious local-network targets."""
+    """允许开放网页研究，但拒绝明显的本机或内网目标。"""
     parsed = urlparse(url or "")
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return ValidationResult(False, "URL 必须是带公开主机名的 http 或 https 地址")
@@ -71,7 +71,7 @@ def normalize(text: str) -> str:
 
 
 def verify_citation(evidence_text: str, quote: str, value: str) -> ValidationResult:
-    """A claimed quote and its value must be recoverable from immutable evidence text."""
+    """声明的引文与数值必须能从不可变证据文本中恢复。"""
     evidence_normalized, quote_normalized = normalize(evidence_text), normalize(quote)
     if quote_normalized not in evidence_normalized:
         return ValidationResult(False, "引用文本不在指定证据块中")

@@ -1,4 +1,4 @@
-"""Build a Turtle calculation snapshot from verified Tushare atomic facts."""
+"""从已验证的 Tushare 原子事实构建龟龟计算快照。"""
 
 from __future__ import annotations
 
@@ -37,11 +37,11 @@ def build_snapshot_data(facts: Iterable[dict]) -> dict:
         return default
 
     def latest_metric(metric: str) -> float | None:
-        """Read a dated metric such as §14's treasury yield from the snapshot."""
+        """从快照读取带日期的指标，例如 §14 的国债收益率。"""
         matches = [fact for fact in verified if f" | {metric} | " in fact["name"]]
         if not matches:
             return None
-        # Tushare dates are YYYYMMDD; lexical order is chronological.
+        # Tushare 日期使用 YYYYMMDD，按字符串排序即为时间顺序。
         matches.sort(key=lambda fact: fact["name"].rsplit(" | ", 1)[-1], reverse=True)
         try:
             return _number(matches[0]["value"])
@@ -57,24 +57,21 @@ def build_snapshot_data(facts: Iterable[dict]) -> dict:
             "depreciation_amortization_mm": value("折旧与摊销 (D&A)", year), "total_equity_mm": value("归母所有者权益", year),
             "gross_margin_pct": maybe("毛利率 (%)", year),
         })
-    # §6 and §17 contain the inputs that turn the cash-flow analysis into the
-    # actual Turtle penetration-return calculation. Earlier agent snapshots
-    # dropped them, leaving M/R/GG empty even though Tushare had supplied them.
+    # §6 和 §17 提供将现金流分析转化为龟龟穿透回报计算所需的输入。早期快照遗漏了它们，
+    # 导致 Tushare 虽已提供数据，M/R/GG 仍为空。
     for annual in annuals:
         year = str(annual["year"])
         payout_pct = maybe("股息支付率（%）", year)
-        # §17's payout ratio is aligned to the corresponding fiscal profit.
-        # The announcement table can include a distribution declared in one
-        # year but paid in the next, so it is only a fallback here.
+        # §17 的支付率与对应财年利润对齐。公告表可能包含当年宣告、次年支付的分配，
+        # 因此这里只作为回退来源。
         dividend_cash = annual["net_profit_mm"] * payout_pct / 100 if payout_pct is not None else None
         if dividend_cash is None:
             dividend_cash = maybe("总分红 (百万元)", year)
         annual["dividend_cash_mm"] = dividend_cash
         annual["real_cash_revenue_mm"] = maybe("真实现金收入", year)
         annual["operating_cash_expense_mm"] = maybe("W 合计", year)
-        # Keep every original §17 component when Tushare provided it.  The
-        # deterministic engine can then show the full Step 3–8 calculation,
-        # rather than silently falling back to a short FCF approximation.
+        # Tushare 提供时保留全部原始 §17 分量，使确定性引擎能展示完整的第 3–8 步计算，
+        # 而不是静默回退到简化的 FCF 近似。
         annual["accounts_receivable_change_mm"] = maybe_any(["T 应收变动", "应收变动"], year)
         annual["contract_liability_change_mm"] = maybe_any(["U 合同负债变动", "合同负债变动"], year)
         annual["asset_disposal_cash_mm"] = maybe_any(["V1 资产处置收回现金", "处置固定资产收回现金"], year, 0)

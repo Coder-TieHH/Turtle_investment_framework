@@ -1,7 +1,6 @@
-"""Versioned, deterministic implementation of the Turtle investment rules.
+"""龟龟投资规则的版本化、确定性实现。
 
-This module deliberately contains no model calls.  Given the same verified
-snapshot, it produces the same financial metrics, signal and report values.
+本模块刻意不调用模型；给定同一份已验证快照，始终产生相同财务指标、策略信号与报告数值。
 """
 
 from __future__ import annotations
@@ -32,8 +31,7 @@ class TurtleAnnual(BaseModel):
     operating_cash_expense_mm: Optional[float] = Field(default=None, ge=0)
     investment_outflow_mm: float = Field(default=0, ge=0)
     nonrecurring_cash_inflow_mm: float = Field(default=0, ge=0)
-    # Original Phase 3 fields.  They remain optional because not every market
-    # exposes a parent-company statement or a full cash-flow breakdown.
+    # 原版第 3 阶段字段。并非所有市场都会提供母公司报表或完整现金流明细，故保持可选。
     accounts_receivable_change_mm: Optional[float] = None
     contract_liability_change_mm: Optional[float] = None
     asset_disposal_cash_mm: float = Field(default=0, ge=0)
@@ -46,7 +44,7 @@ class TurtleAnnual(BaseModel):
 
 
 class MoatAssessment(BaseModel):
-    """Evidence-linked Greenwald-style moat assessment used in report D2."""
+    """报告 D2 使用的、关联证据的 Greenwald 式护城河评估。"""
 
     rating: Literal["优质", "中性", "负面"]
     industry_structure: str = Field(min_length=3, max_length=500)
@@ -73,10 +71,9 @@ class TurtleQualitative(BaseModel):
 
 
 class TurtleSnapshot(BaseModel):
-    """Canonical inputs for the legacy Turtle v2 report.
+    """原版龟龟 v2 报告的规范输入。
 
-    Amounts are always in millions of ``currency``.  Facts referenced by
-    ``supporting_fact_ids`` are checked by the service before persistence.
+    金额统一以 ``currency`` 的百万元计；引用 ``supporting_fact_ids`` 的事实会在持久化前由服务校验。
     """
 
     schema_version: Literal["1.0"] = "1.0"
@@ -211,7 +208,7 @@ def _company_type(roe: float | None, payout: float | None, revenue_cagr: float |
 
 
 def _valuation(market: str, snapshot: TurtleSnapshot, annuals: list[TurtleAnnual], company_type: str) -> tuple[float, float | None, float | None, float | None, float | None]:
-    """Legacy v2 valuation family using only explicit snapshot assumptions."""
+    """仅使用快照中明确假设的原版 v2 估值方法族。"""
     erp, tax_default, terminal_default = {"CN": (6.0, 25.0, 3.0), "HK": (5.5, 16.5, 2.5), "US": (5.0, 21.0, 2.5)}[market]
     beta = snapshot.beta if snapshot.beta is not None else (0.8 if snapshot.market_cap_mm >= 1_000_000 else 1.0 if snapshot.market_cap_mm >= 100_000 else 1.2)
     ke = snapshot.risk_free_rate_pct + beta * erp
@@ -275,17 +272,15 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
     recent_cash_breakdown_complete = all(entry.real_cash_revenue_mm is not None and entry.operating_cash_expense_mm is not None for entry in annuals[:2])
     for entry in annuals:
         fcf = entry.operating_cash_flow_mm - entry.capex_mm
-        # Step 3: a supplied derived value has priority.  Otherwise replicate
-        # the legacy conservative convention: deduct AR increases and contract
-        # liability decreases; never add back a contract-liability increase.
+        # 第 3 步：优先使用已提供的衍生值；否则复现原版保守口径：扣除应收增加和合同负债
+        # 减少，绝不因合同负债增加而调增。
         real_cash_revenue = entry.real_cash_revenue_mm
         if real_cash_revenue is None and entry.accounts_receivable_change_mm is not None and entry.contract_liability_change_mm is not None:
             real_cash_revenue = entry.revenue_mm - max(0.0, entry.accounts_receivable_change_mm) - max(0.0, -entry.contract_liability_change_mm)
         operating_cash_expense = entry.operating_cash_expense_mm
         if real_cash_revenue is not None and operating_cash_expense is not None:
-            # Steps 4/6/8: V1/V5 are retainable cash inflows; subsidies,
-            # insurance and other one-offs are excluded.  ``nonrecurring`` is
-            # retained for compatibility with already stored snapshots.
+            # 第 4/6/8 步：V1/V5 是可留存现金流入；补贴、保险及其他一次性项目应扣除。
+            # 保留 ``nonrecurring`` 是为兼容既有快照。
             retained_inflows = entry.asset_disposal_cash_mm + entry.investment_income_cash_mm
             deducted_inflows = (entry.government_subsidy_cash_mm + entry.insurance_compensation_cash_mm
                                  + entry.other_oneoff_cash_mm + entry.nonrecurring_cash_inflow_mm)
@@ -319,10 +314,8 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
         aa_key = snapshot.aa_selection
     aa = aa_variants[aa_key]
 
-    # Legacy §17.5: operating leverage is derived from the deterministic
-    # cash-surplus series, not from a model judgement.  It deliberately uses
-    # the base surplus (before optional V/X adjustments) to preserve the
-    # original sensitivity-analysis convention.
+    # 原版 §17.5：经营杠杆来自确定性现金结余序列，不来自模型判断。特意使用未作可选
+    # V/X 调整前的基础结余，以保持原始敏感性分析口径。
     lambda_annuals = sorted(
         [entry for entry in annuals if entry.real_cash_revenue_mm is not None and entry.operating_cash_expense_mm is not None],
         key=lambda entry: entry.year,
@@ -357,10 +350,8 @@ def calculate_turtle(snapshot: TurtleSnapshot, market: str, holding_channel: str
     gross_return = ((latest.net_profit_mm * payout / 100 * (1 - tax / 100) + buyback) / snapshot.market_cap_mm * 100) if payout is not None else None
     penetration = ((aa * payout / 100 * (1 - tax / 100) + buyback) / snapshot.market_cap_mm * 100) if payout is not None else None
     margin = penetration - threshold if penetration is not None else None
-    # Step 9: cash is only freely distributable after restricted, dedicated and
-    # upstream-barrier amounts have been removed.  Parent-company cash wins
-    # when it is disclosed; otherwise the consolidated-minus-parent difference
-    # is an explicit uncertainty rather than an assumed zero.
+    # 第 9 步：扣除受限、专用及上游障碍资金后，现金才可自由分配。已披露母公司现金时
+    # 优先采用；否则合并与母公司现金的差额作为明确不确定性，而非假定为零。
     parent_cash = snapshot.parent_cash_mm if snapshot.parent_cash_mm is not None else latest.parent_cash_mm
     upstream_barrier = max(0.0, snapshot.cash_mm - parent_cash) if parent_cash is not None else 0.0
     if parent_cash is None:
@@ -469,7 +460,7 @@ def _claims_for_ids(claims: list[dict], ids: list[str]) -> list[dict]:
 
 
 def render_turtle_report(run: dict, snapshot: TurtleSnapshot, result: TurtleResult, claims: list[dict], reviews: list[dict], *, draft: bool = False) -> str:
-    """Compile the fixed Turtle v2 report; no prose is generated by a model here."""
+    """编译固定结构的龟龟 v2 报告；此处不由模型生成叙事文字。"""
     approved = _approved_claims(claims, reviews)
     qualitative_claims = approved if not draft else [claim for claim in claims if claim["verification_status"] == "verified"]
     warnings = result.warnings or ["无"]

@@ -1,4 +1,4 @@
-"""Hard publication gates. A model cannot override these deterministic rules."""
+"""正式发布的硬门禁；模型不能覆盖这些确定性规则。"""
 
 from __future__ import annotations
 

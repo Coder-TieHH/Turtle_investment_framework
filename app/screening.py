@@ -1,4 +1,4 @@
-"""Adapter that exposes the existing deterministic Turtle Screener as an app task."""
+"""将既有确定性龟龟选股器暴露为应用任务的适配层。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def run_screening(
     project_root: Path,
     runtime_root: Path,
 ) -> None:
-    """No LLM participates in the screener; failures remain visible to the UI."""
+    """选股器不使用 LLM；失败状态会明确展示在界面上。"""
     db.update_screening(screening_id, status="running")
     scripts_dir = str(project_root / "scripts")
     if scripts_dir not in sys.path:
@@ -25,7 +25,7 @@ def run_screening(
         from screener_config import ScreenerConfig
         from screener_core import TushareScreener
 
-        # Caches are runtime data, never source-controlled project output.
+        # 缓存属于运行时数据，绝不作为受版本控制的项目产物。
         screener_config = ScreenerConfig(cache_dir=str(runtime_root / "screener-cache"))
         for key in ("min_roe", "max_pe", "min_gross_margin"):
             if config.get(key) is not None:

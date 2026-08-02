@@ -1,4 +1,4 @@
-"""Provider adapters. Domain services only request schema-constrained JSON."""
+"""模型提供商适配层；领域服务仅请求受 Schema 约束的 JSON。"""
 
 from __future__ import annotations
 
@@ -14,11 +14,10 @@ from app.schemas import ProviderSettings
 
 
 def parse_model_json(content: str) -> dict[str, Any]:
-    """Decode a schema response while tolerating a Markdown code fence.
+    """解析 Schema 响应，并兼容 Markdown 代码围栏。
 
-    This is deliberately a transport normalization only: the caller still
-    validates the decoded object against its Pydantic schema and evidence
-    gate.  Explanatory prose is never treated as a fact or claim.
+    这里只做传输层归一化：调用方仍须用 Pydantic Schema 和证据门禁校验解析结果；
+    解释性文字绝不直接视作事实或声明。
     """
     cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", content, flags=re.IGNORECASE)
     try:
@@ -71,17 +70,16 @@ class OpenAICompatibleProvider(ModelProvider):
 
 
 class DeepSeekProvider(OpenAICompatibleProvider):
-    """DeepSeek's official OpenAI-compatible chat endpoint.
+    """DeepSeek 官方 OpenAI 兼容聊天端点。
 
-    The official SDK puts ``thinking`` in ``extra_body``; with direct HTTP it
-    is a top-level request member.  Research tasks need the reasoning pass,
-    while the response is still required to be JSON and validated locally.
+    官方 SDK 将 ``thinking`` 放入 ``extra_body``；直接 HTTP 调用时它是顶层字段。
+    研究任务需要推理过程，但响应仍须返回 JSON 并在本地校验。
     """
 
     DEFAULT_BASE_URL = "https://api.deepseek.com"
 
     def _post(self, payload: dict[str, Any]):
-        """Try the desktop VPN route, then bypass a broken HTTPS proxy."""
+        """先尝试桌面 VPN 路由，再绕过故障的 HTTPS 代理。"""
         url = f"{self.api_base}/chat/completions"
         headers = {"Authorization": f"Bearer {self.api_key}"}
         try:
@@ -96,11 +94,9 @@ class DeepSeekProvider(OpenAICompatibleProvider):
             return response
 
     def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any], max_tokens: int | None = None) -> dict[str, Any]:
-        # Extraction, planning and D1--D6 are machine-validated control-plane
-        # outputs.  V4 Flash's thinking mode can spend a bounded completion on
-        # reasoning and occasionally leave an empty/non-JSON visible content
-        # field.  Disable thinking here; narrative report generation below
-        # remains in thinking mode.
+        # 提取、规划和 D1–D6 属于机器校验的控制面输出。V4 Flash 的思考模式可能
+        # 耗尽有限的输出额度，偶尔留下空的或非 JSON 的可见内容；此处关闭思考模式，
+        # 下方叙事报告生成仍保留思考模式。
         response = self._post({
                 "model": self.model,
                 "temperature": 0,
@@ -120,10 +116,10 @@ class DeepSeekProvider(OpenAICompatibleProvider):
 
 
 class AnthropicProvider(ModelProvider):
-    """Anthropic Messages API, including gateways compatible with its protocol.
+    """Anthropic Messages API 及兼容该协议的网关。
 
-    A configured ``api_base`` is a Claude-compatible service endpoint.  The
-    native Messages path is appended unless the user already supplied it.
+    配置的 ``api_base`` 是 Claude 兼容服务端点；除非用户已给出 Messages 路径，
+    否则自动追加原生路径。
     """
 
     OFFICIAL_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
@@ -134,17 +130,15 @@ class AnthropicProvider(ModelProvider):
         base = api_base.rstrip("/") if api_base else None
         self.api_url = (base if base and base.endswith("/v1/messages") else f"{base}/v1/messages") if base else self.OFFICIAL_MESSAGES_URL
         self.session = requests.Session()
-        # An explicitly configured Claude-compatible gateway is already the
-        # final API hop.  On this desktop a system proxy terminates its TLS
-        # connection, so do not route that custom endpoint through it.
+        # 显式配置的 Claude 兼容网关已是最终 API 地址。本机系统代理会中断其 TLS
+        # 连接，因此该自定义端点不经过系统代理。
         if api_base:
             self.session.trust_env = False
 
     def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any], max_tokens: int | None = None) -> dict[str, Any]:
         headers = {"x-api-key": self.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
-        # Claude Code gateways configured through ANTHROPIC_AUTH_TOKEN commonly
-        # require Bearer auth as well as the native x-api-key header.  The
-        # official API continues to work with x-api-key alone.
+        # 通过 ANTHROPIC_AUTH_TOKEN 配置的 Claude Code 网关通常同时需要 Bearer
+        # 认证与原生 x-api-key 请求头；官方 API 仍只需后者。
         if self.api_url != self.OFFICIAL_MESSAGES_URL:
             headers["Authorization"] = f"Bearer {self.api_key}"
         response = self.session.post(

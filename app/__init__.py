@@ -1,1 +1,1 @@
-"""Local, evidence-first Turtle Investment Agent application."""
+"""本地、证据优先的龟龟投资 Agent 应用。"""
