@@ -97,7 +97,7 @@ def test_claude_gateway_sends_bearer_and_native_auth_headers(monkeypatch):
     assert captured["headers"]["Authorization"] == "Bearer test-key"
 
 
-def test_deepseek_official_provider_uses_reasoning_and_thinking(monkeypatch):
+def test_deepseek_official_provider_disables_thinking_for_schema_json(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     provider = build_provider(ProviderSettings(
         provider="deepseek", api_key_env="DEEPSEEK_API_KEY", primary_model="deepseek-v4-flash",
@@ -121,8 +121,8 @@ def test_deepseek_official_provider_uses_reasoning_and_thinking(monkeypatch):
     assert provider.generate_json(system="system", prompt="prompt", schema={}, max_tokens=321) == {"ok": True}
     assert captured["url"] == "https://api.deepseek.com/chat/completions"
     assert captured["json"]["model"] == "deepseek-v4-flash"
-    assert captured["json"]["reasoning_effort"] == "high"
-    assert captured["json"]["thinking"] == {"type": "enabled"}
+    assert "reasoning_effort" not in captured["json"]
+    assert captured["json"]["thinking"] == {"type": "disabled"}
     assert captured["json"]["max_tokens"] == 321
 
 

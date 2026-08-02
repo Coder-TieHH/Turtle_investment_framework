@@ -96,11 +96,15 @@ class DeepSeekProvider(OpenAICompatibleProvider):
             return response
 
     def generate_json(self, *, system: str, prompt: str, schema: dict[str, Any], max_tokens: int | None = None) -> dict[str, Any]:
+        # Extraction, planning and D1--D6 are machine-validated control-plane
+        # outputs.  V4 Flash's thinking mode can spend a bounded completion on
+        # reasoning and occasionally leave an empty/non-JSON visible content
+        # field.  Disable thinking here; narrative report generation below
+        # remains in thinking mode.
         response = self._post({
                 "model": self.model,
                 "temperature": 0,
-                "reasoning_effort": "high",
-                "thinking": {"type": "enabled"},
+                "thinking": {"type": "disabled"},
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": f"{prompt}\n\nRequired JSON Schema:\n{json.dumps(schema)}"}],
                 "response_format": {"type": "json_object"},
