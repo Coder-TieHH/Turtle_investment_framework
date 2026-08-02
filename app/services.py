@@ -751,20 +751,25 @@ class AnalysisService:
         self.artifacts.rejected_model_report_path(run_id).write_text(text + "\n", encoding="utf-8")
         headings = ("## 0. 执行摘要", "## 4. 定性维度", "## 7. 投资建议")
         if not all(item in text for item in headings):
-            try:
-                text = build_provider(ProviderSettings.model_validate(raw_settings)).generate_text(
-                    system=("你是 Markdown 报告编辑器。只重排给定报告，不增加、删除或改写任何事实、数字、判断和建议。"
-                            "必须精确输出这些二级标题：## 0. 执行摘要、## 1. 公司画像、## 2. 五年财务全景、"
-                            "## 3. 四因子分析、## 4. 定性维度（D1–D6）、## 5. 估值结论与情景分析、"
-                            "## 6. 风险登记册、## 7. 投资建议、## 附录 A：数据校验与来源。只输出 Markdown。"),
-                    prompt=text, max_tokens=8_000).strip()
-            except Exception as exc:
-                self.db.add_event(run_id, "warning", "model-report", f"模型报告格式修订失败，未替换草稿：{exc}")
-                return None
-            self.artifacts.rejected_model_report_path(run_id).write_text(text + "\n", encoding="utf-8")
-            if not all(item in text for item in headings):
-                self.db.add_event(run_id, "warning", "model-report", "模型报告经格式修订后仍缺少原版必需章节，未替换草稿。")
-                return None
+            previous = self.db.latest_substantive_research_output(run_id, "model_final_report")
+            if previous:
+                text = json.loads(previous["data_json"])["markdown"]
+                self.db.add_event(run_id, "warning", "model-report", "模型报告缺少章节；已保留上一版有正文的模型报告并继续补全尾部。")
+            else:
+                try:
+                    text = build_provider(ProviderSettings.model_validate(raw_settings)).generate_text(
+                        system=("你是 Markdown 报告编辑器。只重排给定报告，不增加、删除或改写任何事实、数字、判断和建议。"
+                                "必须精确输出这些二级标题：## 0. 执行摘要、## 1. 公司画像、## 2. 五年财务全景、"
+                                "## 3. 四因子分析、## 4. 定性维度（D1–D6）、## 5. 估值结论与情景分析、"
+                                "## 6. 风险登记册、## 7. 投资建议、## 附录 A：数据校验与来源。只输出 Markdown。"),
+                        prompt=text, max_tokens=8_000).strip()
+                except Exception as exc:
+                    self.db.add_event(run_id, "warning", "model-report", f"模型报告格式修订失败，未替换草稿：{exc}")
+                    return None
+                self.artifacts.rejected_model_report_path(run_id).write_text(text + "\n", encoding="utf-8")
+                if not all(item in text for item in headings):
+                    self.db.add_event(run_id, "warning", "model-report", "模型报告经格式修订后仍缺少原版必需章节，未替换草稿。")
+                    return None
         # Long reports can exhaust a model's response budget near the risk and
         # recommendation tail.  Generate those decision-critical sections in
         # a dedicated pass instead of accepting empty headings.
