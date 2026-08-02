@@ -313,6 +313,12 @@ def render_complete_turtle_report(run: dict, snapshot: TurtleSnapshot, result: T
     if rec.observation_conditions:
         lines.extend(["", "观察条件："] + [f"- {item}" for item in rec.observation_conditions])
     lines.extend(["", "## 附录 A：数据校验与来源", "", f"- 来源数量：{len(sources)}；支持计算事实：{len(snapshot.supporting_fact_ids)}。"])
+    lines.extend(["", "### 来源分级与使用限制", "", "| 来源 | 等级 | 可驱动计算 | 使用注意事项 |", "| --- | --- | --- | --- |"])
+    for source in sources:
+        tier = source.get("authority_tier", "primary")
+        eligible = "可以" if source.get("calculation_eligible", 1) else "不可以（仅线索/定性佐证）"
+        caution = source.get("caution_note") or "核对数据时点、单位与披露口径。"
+        lines.append(f"| {source.get('title') or '未命名来源'} | {tier} | {eligible} | {caution.replace('|', '／')} |")
     for note in dict.fromkeys(result.warnings + snapshot.data_quality_notes + research.unresolved_items):
         lines.append(f"- ⚠️ {note}")
     lines.extend(["", "## 附录 B：人工审核", "", f"- 审核记录：{len(reviews)} 条。", "- 本报告为研究结论，非自动交易指令；模型建议不替代人工最终决定。", ""])

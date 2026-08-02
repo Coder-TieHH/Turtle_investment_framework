@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
-from app.evidence import is_whitelisted_url
+from app.evidence import is_safe_remote_url
 
 
 @dataclass(frozen=True)
@@ -109,10 +109,10 @@ def discover_official_urls(query: str, market: str, domain: str, *, limit: int =
                 url = _destination(href)
                 if url in seen or not url.startswith(("https://", "http://")):
                     continue
-                if not is_whitelisted_url(market, url).ok:
+                if not is_safe_remote_url(url).ok:
                     continue
-                # The plan may only ask for its selected official domain, not any
-                # neighbouring allowlisted host returned by the search engine.
+                # The plan may only ask for its selected domain, not a
+                # neighbouring search-result host.
                 host = (urlparse(url).hostname or "").lower()
                 if host != domain.lower() and not host.endswith("." + domain.lower()):
                     continue

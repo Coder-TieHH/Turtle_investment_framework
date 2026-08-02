@@ -43,7 +43,9 @@ class Database:
                 CREATE TABLE IF NOT EXISTS sources (
                   id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
                   kind TEXT NOT NULL, title TEXT, url TEXT, captured_at TEXT, sha256 TEXT NOT NULL,
-                  storage_path TEXT NOT NULL, is_primary INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+                  storage_path TEXT NOT NULL, is_primary INTEGER NOT NULL DEFAULT 0,
+                  authority_tier TEXT NOT NULL DEFAULT 'primary', calculation_eligible INTEGER NOT NULL DEFAULT 1,
+                  caution_note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS evidence (
                   id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
@@ -103,6 +105,13 @@ class Database:
             if "validation_status" not in fact_columns:
                 conn.execute("ALTER TABLE facts ADD COLUMN validation_status TEXT NOT NULL DEFAULT 'pending'")
                 conn.execute("UPDATE facts SET validation_status=CASE WHEN verified=1 THEN 'verified' ELSE 'rejected' END")
+            source_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sources)").fetchall()}
+            if "authority_tier" not in source_columns:
+                conn.execute("ALTER TABLE sources ADD COLUMN authority_tier TEXT NOT NULL DEFAULT 'primary'")
+            if "calculation_eligible" not in source_columns:
+                conn.execute("ALTER TABLE sources ADD COLUMN calculation_eligible INTEGER NOT NULL DEFAULT 1")
+            if "caution_note" not in source_columns:
+                conn.execute("ALTER TABLE sources ADD COLUMN caution_note TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -141,12 +150,22 @@ class Database:
         with self.connection() as conn:
             return [dict(r) for r in conn.execute("SELECT * FROM events WHERE run_id=? AND id>? ORDER BY id", (str(run_id), after)).fetchall()]
 
-    def add_source(self, run_id: UUID | str, *, kind: str, title: str | None, url: str | None, captured_at: str | None, sha256: str, storage_path: str, is_primary: bool) -> dict[str, Any]:
+    def add_source(self, run_id: UUID | str, *, kind: str, title: str | None, url: str | None, captured_at: str | None, sha256: str,
+                   storage_path: str, is_primary: bool, authority_tier: str = "primary", calculation_eligible: bool = True,
+                   caution_note: str = "") -> dict[str, Any]:
         row = {"id": str(uuid4()), "run_id": str(run_id), "kind": kind, "title": title, "url": url, "captured_at": captured_at,
-               "sha256": sha256, "storage_path": storage_path, "is_primary": int(is_primary), "created_at": utcnow()}
+               "sha256": sha256, "storage_path": storage_path, "is_primary": int(is_primary), "authority_tier": authority_tier,
+               "calculation_eligible": int(calculation_eligible), "caution_note": caution_note, "created_at": utcnow()}
         with self.connection() as conn:
-            conn.execute("""INSERT INTO sources VALUES (:id,:run_id,:kind,:title,:url,:captured_at,:sha256,:storage_path,:is_primary,:created_at)""", row)
+            conn.execute("""INSERT INTO sources(id,run_id,kind,title,url,captured_at,sha256,storage_path,is_primary,authority_tier,calculation_eligible,caution_note,created_at)
+                            VALUES (:id,:run_id,:kind,:title,:url,:captured_at,:sha256,:storage_path,:is_primary,:authority_tier,:calculation_eligible,:caution_note,:created_at)""", row)
         return row
+
+    def update_source_policy(self, source_id: UUID | str, *, url: str | None, is_primary: bool,
+                             authority_tier: str, calculation_eligible: bool, caution_note: str) -> None:
+        with self.connection() as conn:
+            conn.execute("""UPDATE sources SET url=?, is_primary=?, authority_tier=?, calculation_eligible=?, caution_note=?
+                            WHERE id=?""", (url, int(is_primary), authority_tier, int(calculation_eligible), caution_note, str(source_id)))
 
     def list_sources(self, run_id: UUID | str) -> list[dict[str, Any]]:
         with self.connection() as conn:

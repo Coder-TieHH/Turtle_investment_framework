@@ -313,7 +313,7 @@ def test_model_output_is_independently_verified_before_human_review(tmp_path, mo
     assert service.refresh_gate(run["id"]).status == "review_required"
 
 
-def test_model_planned_official_search_rejects_unapproved_domains(tmp_path, monkeypatch):
+def test_model_planned_search_allows_secondary_domains_but_records_plan(tmp_path, monkeypatch):
     database, service, run, _, _ = _evidence_run(tmp_path)
     database.set_setting("model", {"schema_version": "1.0", "provider": "openai_compatible", "api_base": None,
                                     "api_key_env": "IGNORED_IN_TEST", "primary_model": "primary", "verifier_model": ""})
@@ -330,7 +330,9 @@ def test_model_planned_official_search_rejects_unapproved_domains(tmp_path, monk
     monkeypatch.setattr("app.services.discover_official_urls", lambda query, market, domain, **kwargs: calls.append((query, market, domain)) or [])
     result = service.run_official_research(run["id"])
     assert result == {"planned": 2, "discovered": 0, "captured": 0}
-    assert calls == [("600887 分红公告", "CN", "cninfo.com.cn")]
+    assert calls == [("600887 分红公告", "CN", "cninfo.com.cn"), ("600887", "CN", "example.com")]
+    plan = database.latest_research_output(run["id"], "official_search_plan")
+    assert plan and "example.com" in plan["data_json"]
 
 
 def test_missing_rf_and_buyback_purpose_force_official_search_tasks(tmp_path):

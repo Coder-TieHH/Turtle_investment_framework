@@ -49,6 +49,7 @@ class SourceKind(str, Enum):
     MARKET_DATA = "market_data"
     FALLBACK_MARKET_DATA = "fallback_market_data"
     USER_UPLOAD = "user_upload"
+    SECONDARY_WEB = "secondary_web"
 
 
 class AnalysisCreate(BaseModel):

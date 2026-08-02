@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.database import Database
 from app.documents import ArtifactStore
-from app.evidence import is_whitelisted_url
+from app.evidence import is_safe_remote_url
 from app.schemas import (AnalysisCreate, CalculationCreate, ClaimCreate, FactCreate,
                          ProviderSettings, ReviewCreate, ScreeningCreate, SourceCreate)
 from app.screening import run_screening
@@ -110,11 +110,11 @@ async def upload_source(run_id: UUID, request: Request, file: Annotated[UploadFi
 
 @app.post("/api/analyses/{run_id}/sources/web", status_code=201)
 def capture_web_source(run_id: UUID, payload: SourceCreate, request: Request) -> dict:
-    """Fetch only an allowlisted first-party URL, then preserve a local snapshot."""
+    """Capture a public web source and assign its usable evidence tier."""
     run = get_run_or_404(db(request), run_id)
     if not payload.url:
         raise HTTPException(422, "网页来源必须提供 URL")
-    policy = is_whitelisted_url(run["market"], payload.url)
+    policy = is_safe_remote_url(payload.url)
     if not policy.ok:
         raise HTTPException(422, policy.reason)
     try:

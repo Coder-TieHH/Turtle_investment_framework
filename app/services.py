@@ -17,7 +17,7 @@ import requests
 
 from app.database import Database
 from app.documents import ArtifactStore, create_ocr_derivative, extract_pdf_evidence, extract_web_evidence
-from app.evidence import is_whitelisted_url, verify_citation
+from app.evidence import classify_source, is_safe_remote_url, verify_citation
 from app.gates import GateEvaluation, evaluate_gate
 from app.legacy_pipeline import (LEGACY_PIPELINE_SCHEMA_VERSION,
                                  PDF_EXTRACTION_SYSTEM_PROMPT,
@@ -83,7 +83,7 @@ class _OfficialSearchTask(BaseModel):
     question: str = Field(min_length=4, max_length=180)
     query: str = Field(min_length=3, max_length=260)
     target_domain: str = Field(min_length=3, max_length=120)
-    source_kind: str = Field(default="regulator", pattern="^(filing|regulator|company_ir|official_statistics)$")
+    source_kind: str = Field(default="secondary_web", pattern="^(filing|regulator|company_ir|official_statistics|secondary_web)$")
 
 
 class _OfficialSearchPlan(BaseModel):
@@ -137,21 +137,28 @@ class AnalysisService:
         filename = (title or url.rsplit("/", 1)[-1].split("?", 1)[0] or "annual_report.pdf")
         source = self.add_uploaded_pdf(run_id, filename if filename.lower().endswith(".pdf") else f"{filename}.pdf", io.BytesIO(content), title=title or filename)
         # Preserve the original official URL for auditability.
-        with self.db.connection() as conn:
-            conn.execute("UPDATE sources SET url=? WHERE id=?", (url, source["id"]))
+        assessment = classify_source(self._require_run(run_id)["market"], url, "filing")
+        self.db.update_source_policy(source["id"], url=url, is_primary=assessment.tier == "primary",
+                                     authority_tier=assessment.tier,
+                                     calculation_eligible=assessment.calculation_eligible, caution_note=assessment.caution)
         source["url"] = url
+        source.update({"is_primary": int(assessment.tier == "primary"), "authority_tier": assessment.tier,
+                       "calculation_eligible": int(assessment.calculation_eligible), "caution_note": assessment.caution})
         return source
 
     def add_web_source(self, run_id: UUID | str, *, kind: str, url: str, title: str | None, captured_at: str | None, content: bytes) -> dict:
         run = self._require_run(run_id)
-        check = is_whitelisted_url(run["market"], url)
+        check = is_safe_remote_url(url)
         if not check.ok:
             raise ValueError(check.reason)
+        assessment = classify_source(run["market"], url, kind)
         path, digest = self.artifacts.save_upload(run_id, "web_snapshot.html", _BytesReader(content))
         source = self.db.add_source(run_id, kind=kind, title=title, url=url, captured_at=captured_at,
-                                    sha256=digest, storage_path=str(path), is_primary=kind in {"filing", "regulator", "company_ir"})
+                                    sha256=digest, storage_path=str(path), is_primary=assessment.tier == "primary",
+                                    authority_tier=assessment.tier, calculation_eligible=assessment.calculation_eligible,
+                                    caution_note=assessment.caution)
         count = extract_web_evidence(self.db, run_id, source["id"], content)
-        self.db.add_event(run_id, "info", "web", f"已保存白名单网页快照并提取 {count} 个证据块。")
+        self.db.add_event(run_id, "info", "web", f"已保存 {assessment.tier} 级网页快照并提取 {count} 个证据块。{assessment.caution}")
         self.refresh_gate(run_id)
         return source
 
@@ -447,17 +454,14 @@ class AnalysisService:
         if not needs:
             return {"planned": 0, "discovered": 0, "captured": 0}
         settings = ProviderSettings.model_validate(raw_settings)
-        allowed_domains = {"CN": ("cninfo.com.cn", "stats.gov.cn", "csrc.gov.cn", "chinabond.com.cn", "pbc.gov.cn"),
-                           "HK": ("hkexnews.hk", "hkex.com.hk", "hkma.gov.hk", "censtatd.gov.hk"),
-                           "US": ("sec.gov", "bea.gov", "bls.gov", "treasury.gov")}[run["market"]]
         system = (
             "你是投资研究的资料检索规划器。只为待确认问题提出最多4个检索任务，不得回答投资结论。"
-            "每项必须选用 allowed_domains 中的一个一手披露或官方统计域名；不得使用新闻、博客、券商或搜索站。"
+            "可选任何公开网站；优先监管、交易所、公司 IR 和官方统计。若只能使用新闻、行业站、数据库或小众网站，"
+            "source_kind 必须为 secondary_web，且 question 应明确需要核对的发布日期、转载链、统计口径、样本或利益冲突。"
             "query 只包含公司代码、公司名称、文档类型和要核实的事实，不包含 URL。只返回 JSON。"
         )
         prompt = (
             f"标的：{run['stock_code']}，市场：{run['market']}。\n"
-            f"允许域名：{', '.join(allowed_domains)}。\n"
             "待确认事项：\n- " + "\n- ".join(needs)
         )
         try:
@@ -479,9 +483,6 @@ class AnalysisService:
         session.trust_env = False
         discovered = captured = 0
         for task in plan.tasks:
-            if task.target_domain not in allowed_domains:
-                self.db.add_event(run_id, "warning", phase, f"丢弃非白名单检索域名：{task.target_domain}")
-                continue
             try:
                 hits = discover_official_urls(task.query, run["market"], task.target_domain, get=session.get)
             except requests.RequestException as exc:
@@ -942,6 +943,12 @@ class AnalysisService:
         missing = set(snapshot.supporting_fact_ids) - verified_fact_ids
         if missing:
             raise ValueError("龟龟快照只能引用当前任务内已验证的事实：" + ", ".join(sorted(missing)))
+        sources = {source["id"]: source for source in self.db.list_sources(run_id)}
+        fact_sources = {fact["id"]: fact["source_id"] for fact in self.db.list_facts(run_id)}
+        ineligible = [fact_id for fact_id in snapshot.supporting_fact_ids
+                      if not sources.get(fact_sources.get(fact_id), {}).get("calculation_eligible", 0)]
+        if ineligible:
+            raise ValueError("小众/二手来源可用于研究线索，但不能单独作为龟龟计算输入：" + ", ".join(ineligible))
         if snapshot.moat:
             reviews = {(item["target_type"], item["target_id"]): item["decision"] for item in self.db.list_reviews(run_id)}
             reviewed_claim_ids = {item["id"] for item in self.db.list_claims(run_id)
