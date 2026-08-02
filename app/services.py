@@ -298,7 +298,12 @@ class AnalysisService:
         prompt = (
             "以下是年报 PDF 的页级文本证据。请按 P2/P3/P4/P6/P13/SUB 提取。"
             "缺少的章节必须显式标为 missing，不要从其他章节推断。\n\n"
-            + self._evidence_context(evidence)
+            + self._focused_evidence_context(
+                evidence,
+                ("受限", "保证金", "应收", "账龄", "坏账", "关联方", "关联交易", "担保", "诉讼", "仲裁",
+                 "承诺", "非经常", "资产处置", "政府补助", "子公司", "合并范围", "少数股东"),
+                budget=24_000,
+            )
         )
         try:
             extraction = PdfStrategyExtraction.model_validate(build_provider(settings).generate_json(
@@ -569,10 +574,14 @@ class AnalysisService:
                 "D5": ("MD&A 与经营变化", "管理层解释、收入利润现金流变动、会计政策、风险因素、指引兑现度与报表之间的矛盾。"),
                 "D6": ("控股结构分析", "子公司/参股公司、少数股东、现金上游、资产注入、控股折价与不适用情形。"),
             }
-            base = (
-                f"标的：{run['stock_code']}，市场：{run['market']}。\nPython 计算键和值：{calculation_context}\n\n"
-                f"可用证据：\n{self._evidence_context(evidence)}"
-            )
+            dimension_terms = {
+                "D1": ("主营", "收入", "客户", "渠道", "资本开支", "营运资本", "应收", "合同负债"),
+                "D2": ("竞争", "品牌", "市场份额", "专利", "技术", "渠道", "客户", "替代"),
+                "D3": ("行业", "监管", "风险", "原材料", "需求", "周期", "竞争"),
+                "D4": ("董事", "高管", "股东", "分红", "回购", "关联交易", "激励", "违规"),
+                "D5": ("管理层讨论", "经营情况", "风险因素", "同比", "现金流", "会计", "减值"),
+                "D6": ("子公司", "参股", "少数股东", "合并范围", "控股", "母公司"),
+            }
             try:
                 provider = build_provider(settings)
                 dimensions = []
@@ -582,6 +591,8 @@ class AnalysisService:
                         "不执行工具、不联网、不创造财务数值、目标价或仓位。每一项事实或判断都必须引用 evidence_id、fact_id 或 calculation_keys；"
                         "证据不足时标记 provisional/missing，并给出反证条件。研究要完整，不要为了简短而省略关键维度。"
                     )
+                    base = (f"标的：{run['stock_code']}，市场：{run['market']}。\nPython 计算键和值：{calculation_context}\n\n"
+                            f"可用证据：\n{self._focused_evidence_context(evidence, dimension_terms[key], budget=16_000)}")
                     prompt = (f"请只研究 {key}《{title}》。重点范围：{scope}\n"
                               "输出该维度的评级、完整摘要、关键发现、风险/反证与监控指标。\n\n" + base)
                     dimension = QualitativeDimension.model_validate(
@@ -686,8 +697,8 @@ class AnalysisService:
                 self.db.add_event(run_id, "warning", "verify", f"声明 {item.claim_id} 未获证据支持：{item.reason}")
 
     @staticmethod
-    def _evidence_context(evidence: list[dict]) -> str:
-        budget, lines = 45_000, []
+    def _evidence_context(evidence: list[dict], budget: int = 45_000) -> str:
+        lines = []
         for item in evidence:
             line = f"[EVIDENCE {item['id']} p.{item['page'] or '-'}]\n{item['text']}\n"
             if len(line) > budget:
@@ -699,6 +710,19 @@ class AnalysisService:
             if budget <= 0:
                 break
         return "\n".join(lines)
+
+    @staticmethod
+    def _focused_evidence_context(evidence: list[dict], terms: tuple[str, ...], *, budget: int) -> str:
+        """Pre-locate source pages before a specialist model task.
+
+        This restores the old PDF preprocessor's purpose without altering any
+        source text: ranking only chooses which original evidence blocks fit in
+        a request, and a deterministic fallback handles imperfect OCR labels.
+        """
+        lowered = tuple(term.lower() for term in terms)
+        ranked = sorted(evidence, key=lambda item: sum(term in item["text"].lower() for term in lowered), reverse=True)
+        selected = [item for item in ranked if any(term in item["text"].lower() for term in lowered)] or ranked[:12]
+        return AnalysisService._evidence_context(selected, budget=budget)
 
     def refresh_gate(self, run_id: UUID | str) -> GateEvaluation:
         gate = evaluate_gate(sources=self.db.list_sources(run_id), evidence=self.db.list_evidence(run_id), facts=self.db.list_facts(run_id), claims=self.db.list_claims(run_id), reviews=self.db.list_reviews(run_id))

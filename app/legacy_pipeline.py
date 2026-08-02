@@ -35,8 +35,12 @@ class PdfStrategySection(BaseModel):
     key: Literal["P2", "P3", "P4", "P6", "P13", "SUB"]
     title: str = Field(min_length=1, max_length=100)
     status: Literal["available", "missing", "uncertain"]
-    summary: str = Field(default="", max_length=1600)
-    values: list[EvidenceBackedValue] = Field(default_factory=list, max_length=30)
+    summary: str = Field(default="", max_length=900)
+    # The source data pack is a decision input, not a transcription of every
+    # annual-report table.  Keeping the most material 12 rows per target also
+    # avoids Claude-compatible gateways truncating an otherwise valid schema
+    # response halfway through JSON.
+    values: list[EvidenceBackedValue] = Field(default_factory=list, max_length=12)
     warnings: list[str] = Field(default_factory=list, max_length=10)
 
 
@@ -90,4 +94,5 @@ PDF_EXTRACTION_SYSTEM_PROMPT = """你是龟龟投资策略的年报附注数据�
 - P13 非经常性损益：资产处置、补贴、公允价值、汇兑、赔款、投资收益等；
 - SUB 主要控股/参股公司及合并范围变化（仅适用时）。
 
-每一个提取值必须给出原文 quote 和 evidence_id。无法确认填 missing/uncertain，不得猜测。只返回 JSON。"""
+每一个提取值必须给出原文 quote 和 evidence_id。每个章节最多保留12个对龟龟计算或风险判断最重要的字段；
+表格其余行用 summary 概括且不填数字。quote 必须是单行原文，正确转义 JSON 字符。无法确认填 missing/uncertain，不得猜测。只返回 JSON。"""
