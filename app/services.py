@@ -753,6 +753,33 @@ class AnalysisService:
             if not all(item in text for item in headings):
                 self.db.add_event(run_id, "warning", "model-report", "模型报告经格式修订后仍缺少原版必需章节，未替换草稿。")
                 return None
+        # Long reports can exhaust a model's response budget near the risk and
+        # recommendation tail.  Generate those decision-critical sections in
+        # a dedicated pass instead of accepting empty headings.
+        compact_tail = {
+            "python_calculations": result.to_dict(),
+            "model_research": payload["qualitative_research"],
+            "sources": [{"title": item["title"], "kind": item["kind"], "url": item["url"], "captured_at": item["captured_at"]}
+                        for item in self.db.list_sources(run_id)],
+            "data_quality_notes": snapshot.data_quality_notes,
+        }
+        try:
+            tail = build_provider(ProviderSettings.model_validate(raw_settings)).generate_text(
+                system=("你是龟龟投资策略总研究员。只根据给定结构化资料写完整 Markdown 尾部，禁止新造数字。"
+                        "必须输出且充分填写：## 5. 估值结论与情景分析（清楚区分 Python 给出的估值/门槛和模型定性解释；若计算不足，写明存疑和验证条件）、"
+                        "## 6. 风险登记册（每项标注高/中/低与验证条件）、"
+                        "## 7. 投资建议（龟龟信号、模型建议、暂不建仓/建仓条件、风险边界）、"
+                        "## 附录 A：数据校验与来源（来源、数据时点、存疑和缺失项）。"
+                        "即使数据不足也必须给出暂定判断与下一步，不得留空。只输出这四个章节。"),
+                prompt=json.dumps(compact_tail, ensure_ascii=False), max_tokens=4_000).strip()
+            tail_headings = ("## 5. 估值结论与情景分析", "## 6. 风险登记册", "## 7. 投资建议", "## 附录 A：数据校验与来源")
+            if all(item in tail for item in tail_headings):
+                marker = "## 5. 估值结论与情景分析"
+                text = text[:text.index(marker)].rstrip() + "\n\n" + tail
+            else:
+                self.db.add_event(run_id, "warning", "model-report", "模型报告尾部补全缺少必需章节，保留原始模型正文。")
+        except Exception as exc:
+            self.db.add_event(run_id, "warning", "model-report", f"模型报告尾部补全失败，保留原始模型正文：{exc}")
         row = self.db.add_research_output(run_id, kind="model_final_report", schema_version="1.0",
                                           data={"markdown": text}, status="provisional")
         self.artifacts.model_report_path(run_id).write_text(text + "\n", encoding="utf-8")
