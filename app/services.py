@@ -734,6 +734,18 @@ class AnalysisService:
         except Exception as exc:
             self.db.add_event(run_id, "warning", "model-report", f"模型完整报告生成失败，使用结构化编译草稿：{exc}")
             return None
+        # Some small/fast models occasionally return a heading outline while
+        # still reporting a successful request.  Never let that erase a
+        # previously generated substantive report during a retry.
+        narrative_length = len("".join(line for line in text.splitlines() if not line.lstrip().startswith("#")))
+        if narrative_length < 600:
+            previous = self.db.latest_substantive_research_output(run_id, "model_final_report")
+            if previous:
+                text = json.loads(previous["data_json"])["markdown"]
+                self.db.add_event(run_id, "warning", "model-report", "模型仅返回空章节大纲；已保留上一版有正文的模型报告并继续补全尾部。")
+            else:
+                self.db.add_event(run_id, "warning", "model-report", "模型仅返回空章节大纲，未替换结构化编译草稿。")
+                return None
         # Keep the raw response locally even when rejected.  This makes a
         # format failure diagnosable without ever making it a published report.
         self.artifacts.rejected_model_report_path(run_id).write_text(text + "\n", encoding="utf-8")
@@ -764,20 +776,25 @@ class AnalysisService:
             "data_quality_notes": snapshot.data_quality_notes,
         }
         try:
-            tail = build_provider(ProviderSettings.model_validate(raw_settings)).generate_text(
-                system=("你是龟龟投资策略总研究员。只根据给定结构化资料写完整 Markdown 尾部，禁止新造数字。"
-                        "必须输出且充分填写：## 5. 估值结论与情景分析（清楚区分 Python 给出的估值/门槛和模型定性解释；若计算不足，写明存疑和验证条件）、"
-                        "## 6. 风险登记册（每项标注高/中/低与验证条件）、"
-                        "## 7. 投资建议（龟龟信号、模型建议、暂不建仓/建仓条件、风险边界）、"
-                        "## 附录 A：数据校验与来源（来源、数据时点、存疑和缺失项）。"
-                        "即使数据不足也必须给出暂定判断与下一步，不得留空。只输出这四个章节。"),
-                prompt=json.dumps(compact_tail, ensure_ascii=False), max_tokens=4_000).strip()
-            tail_headings = ("## 5. 估值结论与情景分析", "## 6. 风险登记册", "## 7. 投资建议", "## 附录 A：数据校验与来源")
-            if all(item in tail for item in tail_headings):
-                marker = "## 5. 估值结论与情景分析"
+            tail_data = build_provider(ProviderSettings.model_validate(raw_settings)).generate_json(
+                system=("你是龟龟投资策略总研究员。只根据给定结构化资料填写报告尾部内容，禁止新造数字、目标价或仓位。"
+                        "数值只能转述 Python 计算；数据不足时必须说明存疑、验证条件和暂定判断。"
+                        "风险须分高/中/低；投资建议须并列龟龟信号和模型建议。返回 JSON。"),
+                prompt=json.dumps(compact_tail, ensure_ascii=False),
+                schema={"type": "object", "required": ["valuation", "risks", "recommendation", "appendix"],
+                        "properties": {key: {"type": "string", "minLength": 30} for key in
+                                       ("valuation", "risks", "recommendation", "appendix")}}, max_tokens=5_500)
+            tail = "\n\n".join((
+                "## 5. 估值结论与情景分析\n\n" + tail_data["valuation"].strip(),
+                "## 6. 风险登记册\n\n" + tail_data["risks"].strip(),
+                "## 7. 投资建议\n\n" + tail_data["recommendation"].strip(),
+                "## 附录 A：数据校验与来源\n\n" + tail_data["appendix"].strip(),
+            ))
+            marker = "## 5. 估值结论与情景分析"
+            if marker in text:
                 text = text[:text.index(marker)].rstrip() + "\n\n" + tail
             else:
-                self.db.add_event(run_id, "warning", "model-report", "模型报告尾部补全缺少必需章节，保留原始模型正文。")
+                self.db.add_event(run_id, "warning", "model-report", "模型正文缺少估值章节，未覆盖报告尾部。")
         except Exception as exc:
             self.db.add_event(run_id, "warning", "model-report", f"模型报告尾部补全失败，保留原始模型正文：{exc}")
         row = self.db.add_research_output(run_id, kind="model_final_report", schema_version="1.0",

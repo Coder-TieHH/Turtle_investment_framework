@@ -233,6 +233,15 @@ class Database:
                                   ORDER BY version DESC LIMIT 1""", (str(run_id), kind)).fetchone()
         return dict(row) if row else None
 
+    def latest_substantive_research_output(self, run_id: UUID | str, kind: str, *, minimum_json_length: int = 1500) -> dict[str, Any] | None:
+        """Find a previous non-empty narrative artifact for safe retry recovery."""
+        with self.connection() as conn:
+            row = conn.execute("""SELECT * FROM research_outputs
+                                  WHERE run_id=? AND kind=? AND length(data_json) >= ?
+                                  ORDER BY version DESC LIMIT 1""",
+                               (str(run_id), kind, minimum_json_length)).fetchone()
+        return dict(row) if row else None
+
     def add_claim(self, run_id: UUID | str, data: dict[str, Any], verification_status: str) -> dict[str, Any]:
         row = {"id": str(uuid4()), "run_id": str(run_id), "text": data["text"], "claim_type": data["claim_type"], "confidence": data["confidence"],
                "fact_ids_json": json.dumps([str(x) for x in data["fact_ids"]]), "evidence_ids_json": json.dumps([str(x) for x in data["evidence_ids"]]),
